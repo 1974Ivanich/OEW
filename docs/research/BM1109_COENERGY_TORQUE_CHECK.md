@@ -1,5 +1,7 @@
 # BM1109 — co-energy torque check for a salient PMSM
 
+> **Статус (2026-11-30): предпосылка не подтверждена.** Тип BM1109 не установлен (`docs/MOTOR_PARAM_BASELINE_20261014.md` §1); салиентность не измерена, для 9S6P с поверхностными магнитами вероятно `Ld ≈ Lq`. К BM1109 не применять до измерения `Ld`/`Lq`.
+
 ## Scope
 
 Independent analytical check of the co-energy expression for the synthetic
