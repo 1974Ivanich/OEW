@@ -1,5 +1,8 @@
 """Host-стенд sensorless-наблюдателей BM1109 (TZ_SENSORLESS_OBSERVER_BENCH_V0_7).
 
+Методический PMSM-стенд по параметрам статьи Habr 1113984 (§2 ТЗ v0.9); к BM1109 (ACIM)
+не относится, имя модуля историческое.
+
 Шаг 1 §9: O0 — текущий C (`src/observer.c`, `src/pll.c`, mock CORDIC) через
 ctypes, порядок вызовов как в ``FOC_RunFrame``; golden-трасса от независимого
 C-генератора ``tests/o0_golden_gen.c`` и её побитная сверка.
@@ -14,6 +17,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import math
 import shutil
 import struct
 import subprocess
@@ -21,7 +25,9 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Protocol, Sequence
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_TRACE = ROOT / "tests" / "data" / "o0_golden_trace.bin"
@@ -225,6 +231,271 @@ def generate_golden(out_path: Path) -> str:
         exe = build_generator(Path(tmp))
         subprocess.run([str(exe), str(out_path)], check=True)
     return sha256_file(out_path)
+
+
+
+# ── Шаг 2 §9: объект СДПМ, модели измерения, метрики ──────────────────────────
+
+TWO_PI = 2.0 * math.pi
+SQRT3 = math.sqrt(3.0)
+
+
+def wrap_pi(x):
+    """wrap в (−π, π]; работает и для скаляров, и для массивов."""
+    y = np.mod(np.asarray(x, dtype=float) + math.pi, TWO_PI) - math.pi
+    y = np.where(y == -math.pi, math.pi, y)
+    return float(y) if np.ndim(y) == 0 else y
+
+
+def wrap_2pi(x):
+    y = np.mod(np.asarray(x, dtype=float), TWO_PI)
+    return float(y) if np.ndim(y) == 0 else y
+
+
+def angle_error(theta_e, theta_hat):
+    """e_θ = wrap_(−π,π](θ_e − θ̂_e) — до любых метрик (§3)."""
+    return wrap_pi(np.asarray(theta_e, dtype=float) - np.asarray(theta_hat, dtype=float))
+
+
+def error_stats_deg(e_theta) -> dict[str, float]:
+    e = np.degrees(np.abs(np.asarray(e_theta, dtype=float)))
+    return {"rms": float(np.sqrt(np.mean(e * e))), "max": float(np.max(e)),
+            "p95": float(np.percentile(e, 95))}
+
+
+@dataclass(frozen=True)
+class PmsmParams:
+    """Параметры статьи (§2 ТЗ v0.9)."""
+    R: float = 2.875
+    Ld: float = 1.0 / 653.6
+    Lq: float = 1.0 / 653.6
+    psi_f: float = 0.175
+    p: int = 4
+    J: float = 1.0 / 1250.0
+    B: float = 0.0
+
+    def scaled(self, r: float = 1.0, l: float = 1.0, psi: float = 1.0) -> "PmsmParams":
+        """Рассогласование: множители к R, L (обе оси), ψf."""
+        return PmsmParams(self.R * r, self.Ld * l, self.Lq * l, self.psi_f * psi,
+                          self.p, self.J, self.B)
+
+    @property
+    def k_t(self) -> float:
+        return 1.5 * self.p * self.psi_f
+
+
+@dataclass(frozen=True)
+class DriveConfig:
+    """Силовая часть и тайминг (§2, допущения)."""
+    u_dc: float = 300.0
+    ts: float = 200e-6
+    t_d: float = 300e-6           # t_V,eff − t_ADC = 1.5·Ts
+    t_pwm: float = 100e-6
+    t_dead: float = 1e-6
+    substeps: int = 20            # RK4: h = Ts/20
+
+    @property
+    def v_max(self) -> float:
+        return self.u_dc / SQRT3  # линейная зона SVPWM, звезда
+
+
+@dataclass(frozen=True)
+class Bases:
+    """Фиксированные базы о.е. (§2): от прогона не зависят."""
+    omega: float = 660.0
+    psi: float = 0.175
+    current: float = 10.0
+
+    @property
+    def voltage(self) -> float:
+        return self.psi * self.omega
+
+    @property
+    def inductance(self) -> float:
+        return self.psi / self.current
+
+    @property
+    def resistance(self) -> float:
+        return self.voltage / self.current
+
+
+@dataclass(frozen=True)
+class Truth:
+    """Истинные координаты — только для объекта, эталона и телеметрии (§4, гейт)."""
+    t: float
+    i_d: float
+    i_q: float
+    omega_m: float
+    theta_m: float
+    theta_e: float
+    omega_e: float
+    torque: float
+    i_alpha: float
+    i_beta: float
+
+
+class PmsmPlant:
+    """Истинный объект: dq-модель СДПМ + механика, RK4 с подшагом Ts/substeps.
+
+    Напряжение: ZOH; команда кадра k вступает в силу в t_k + t_d; dead-time —
+    средняя модель по знаку фазного тока; насыщение по |v_αβ| ≤ U_DC/√3.
+    """
+
+    def __init__(self, params: PmsmParams, drive: DriveConfig = DriveConfig(),
+                 omega_m0: float = 0.0, theta_m0: float = 0.0, theta0: float = 0.0,
+                 load: Callable[[float], float] | None = None,
+                 dead_time: bool = True):
+        self.params, self.drive = params, drive
+        self.theta0 = theta0
+        self.load = load or (lambda t: 0.0)
+        self.dead_time = dead_time
+        self.t = 0.0
+        self.x = np.array([0.0, 0.0, omega_m0, theta_m0])
+        self._queue: list[tuple[float, float, float]] = []
+        self._v_now = (0.0, 0.0)
+        self.speed_locked = False
+
+    # напряжение
+    def command(self, v_alpha: float, v_beta: float) -> tuple[float, float]:
+        """Команда в момент self.t (t_ADC кадра); возвращает v_αβ после насыщения —
+        то, что знает алгоритм (`v_αβ,applied` §4)."""
+        mag = math.hypot(v_alpha, v_beta)
+        if mag > self.drive.v_max:
+            k = self.drive.v_max / mag
+            v_alpha, v_beta = v_alpha * k, v_beta * k
+        self._queue.append((self.t + self.drive.t_d, v_alpha, v_beta))
+        return v_alpha, v_beta
+
+    def _voltage_at(self, t: float) -> tuple[float, float]:
+        while self._queue and self._queue[0][0] <= t + 1e-12:
+            _, va, vb = self._queue.pop(0)
+            self._v_now = (va, vb)
+        return self._v_now
+
+    def _dead_time_ab(self, i_alpha: float, i_beta: float) -> tuple[float, float]:
+        if not self.dead_time:
+            return 0.0, 0.0
+        dv = self.drive.t_dead / self.drive.t_pwm * self.drive.u_dc
+        ia = i_alpha
+        ib = -0.5 * i_alpha + 0.5 * SQRT3 * i_beta
+        ic = -ia - ib
+        da, db, dc = (-dv * float(np.sign(i)) for i in (ia, ib, ic))
+        m = (da + db + dc) / 3.0              # изолированная нейтраль
+        da, db, dc = da - m, db - m, dc - m
+        return (2.0 * da - db - dc) / 3.0, (db - dc) / SQRT3
+
+    # динамика
+    def _deriv(self, x: np.ndarray, v_ab: tuple[float, float], t: float) -> np.ndarray:
+        P = self.params
+        i_d, i_q, w_m, th_m = x
+        th_e = P.p * th_m + self.theta0
+        c, s = math.cos(th_e), math.sin(th_e)
+        v_d = c * v_ab[0] + s * v_ab[1]
+        v_q = -s * v_ab[0] + c * v_ab[1]
+        w_e = P.p * w_m
+        did = (v_d - P.R * i_d + w_e * P.Lq * i_q) / P.Ld
+        diq = (v_q - P.R * i_q - w_e * (P.Ld * i_d + P.psi_f)) / P.Lq
+        te = 1.5 * P.p * (P.psi_f * i_q + (P.Ld - P.Lq) * i_d * i_q)
+        dw = 0.0 if self.speed_locked else (te - self.load(t) - P.B * w_m) / P.J
+        return np.array([did, diq, dw, w_m])
+
+    def _i_ab(self, x: np.ndarray) -> tuple[float, float]:
+        th_e = self.params.p * x[3] + self.theta0
+        c, s = math.cos(th_e), math.sin(th_e)
+        return c * x[0] - s * x[1], s * x[0] + c * x[1]
+
+    def advance(self, duration: float | None = None) -> None:
+        """Интегрировать на `duration` (по умолчанию Ts) подшагами RK4."""
+        duration = self.drive.ts if duration is None else duration
+        n = max(1, round(duration / self.drive.ts * self.drive.substeps))
+        h = duration / n
+        for _ in range(n):
+            v = self._voltage_at(self.t)
+            dt_a, dt_b = self._dead_time_ab(*self._i_ab(self.x))
+            v_ab = (v[0] + dt_a, v[1] + dt_b)
+            x, t = self.x, self.t
+            k1 = self._deriv(x, v_ab, t)
+            k2 = self._deriv(x + 0.5 * h * k1, v_ab, t + 0.5 * h)
+            k3 = self._deriv(x + 0.5 * h * k2, v_ab, t + 0.5 * h)
+            k4 = self._deriv(x + h * k3, v_ab, t + h)
+            self.x = x + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            self.t = t + h
+
+    def truth(self) -> Truth:
+        P = self.params
+        i_d, i_q, w_m, th_m = (float(v) for v in self.x)
+        ia, ib = self._i_ab(self.x)
+        te = 1.5 * P.p * (P.psi_f * i_q + (P.Ld - P.Lq) * i_d * i_q)
+        return Truth(self.t, i_d, i_q, w_m, th_m,
+                     wrap_2pi(P.p * th_m + self.theta0), P.p * w_m, te, ia, ib)
+
+
+@dataclass(frozen=True)
+class MeasurementModel:
+    """Канал тока (§4.3): два фазных тока, третий −a−b, Clarke.
+
+    (а) ``ideal()`` — единичные усиления; (б) ``mismatched()`` — разброс усиления ±2 %
+    и смещения. Шум и квантование — общие; seed задаётся прогоном.
+    """
+    name: str
+    gain_a: float = 1.0
+    gain_b: float = 1.0
+    offset_a: float = 0.0
+    offset_b: float = 0.0
+    noise_rms: float = 0.02
+    full_scale: float = 20.0
+    adc_bits: int = 12
+
+    @staticmethod
+    def ideal(**kw) -> "MeasurementModel":
+        return MeasurementModel("a_ideal_gain", **kw)
+
+    @staticmethod
+    def mismatched(**kw) -> "MeasurementModel":
+        kw.setdefault("gain_a", 1.02)
+        kw.setdefault("gain_b", 0.98)
+        kw.setdefault("offset_a", 0.05)
+        kw.setdefault("offset_b", -0.03)
+        return MeasurementModel("b_gain_offset", **kw)
+
+    @property
+    def lsb(self) -> float:
+        return 2.0 * self.full_scale / (1 << self.adc_bits)
+
+    def _adc(self, i: float) -> float:
+        code = round(i / self.lsb)
+        lim = 1 << (self.adc_bits - 1)
+        return min(max(code, -lim), lim - 1) * self.lsb
+
+    def sample(self, truth: Truth, rng: np.random.Generator) -> tuple[float, float]:
+        ia = truth.i_alpha
+        ib = -0.5 * truth.i_alpha + 0.5 * SQRT3 * truth.i_beta
+        na, nb = rng.normal(0.0, self.noise_rms, 2) if self.noise_rms > 0 else (0.0, 0.0)
+        ma = self._adc(self.gain_a * ia + self.offset_a + na)
+        mb = self._adc(self.gain_b * ib + self.offset_b + nb)
+        mc = -ma - mb
+        return (2.0 * ma - mb - mc) / 3.0, (mb - mc) / SQRT3
+
+
+def make_rng(seed: int) -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(seed))
+
+
+@dataclass(frozen=True)
+class ObserverOutput:
+    theta_e: float
+    omega_e: float
+    residual: float = 0.0
+
+
+class Observer(Protocol):
+    """Гейт целостности §4: шаг видит только измеримое, истинных координат нет."""
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput: ...
+
+
+OBSERVER_STEP_PARAMS = ("v_ab_applied", "i_ab_meas", "theta_dq", "omega_dq")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
