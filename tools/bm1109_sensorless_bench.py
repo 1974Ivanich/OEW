@@ -681,6 +681,28 @@ class LuenbergerO2:
         return ObserverOutput(wrap_2pi(theta_dq + theta_err), float(x[2]), float(y @ y))
 
 
+# Матрица обратной связи наблюдателя (65) статьи, рис. 7, 8, 10–12 (Аккерман, SimInTech).
+ARTICLE_J = np.array([[11029.5, -23990.4], [199.867, 13619.5], [-4613.59, -64708.1],
+                      [377.255, 478.522], [1837.58, 24356.1]])
+
+
+def article_linear_a(P: PmsmParams, omega_m: float, iq: float = 0.0, F: float = 0.0
+                     ) -> np.ndarray:
+    """Матрица A (61) статьи в точке `x_o = [0, iq, ω_m, 0, T_m]`, состояние
+    `[I_d, I_q, ω_m, θ_error, T_m]`."""
+    p, psi = P.p, P.psi_f
+    a = np.zeros((5, 5))
+    a[0] = [-P.R / P.Ld, p * P.Lq / P.Ld * omega_m, p * P.Lq / P.Ld * iq,
+            p / P.Ld * omega_m * psi, 0.0]
+    a[1] = [-p * P.Ld / P.Lq * omega_m, -P.R / P.Lq, -p / P.Lq * psi, 0.0, 0.0]
+    a[2] = [1.5 * p / P.J * iq * (P.Ld - P.Lq), 1.5 * p / P.J * psi, -F / P.J,
+            0.0, -1.0 / P.J]
+    return a
+
+
+ARTICLE_C = np.hstack([np.eye(2), np.zeros((2, 3))])
+
+
 O0_KP_STD, O0_KI_STD = 500_000, 5_000            # FOC_DEFAULT_PLL_KP/KI (foc.c)
 O0R_KP, O0R_KI = 30_064_771, 674_652             # O0-R: f_n = 25 Гц, ζ = 0.7 (§5)
 _Q32 = float(1 << 32)
