@@ -498,6 +498,157 @@ class Observer(Protocol):
 OBSERVER_STEP_PARAMS = ("v_ab_applied", "i_ab_meas", "theta_dq", "omega_dq")
 
 
+class AnglePll:
+    """PLL 2-го порядка по углу (float): вход — измеренный угол, выход θ̂, ω̂."""
+
+    def __init__(self, ts: float, wn: float, zeta: float = 0.7):
+        self.ts, self.kp, self.ki = ts, 2.0 * zeta * wn, wn * wn
+        self.theta, self.omega, self.integ = 0.0, 0.0, 0.0
+
+    def update(self, theta_meas: float) -> tuple[float, float]:
+        err = wrap_pi(theta_meas - self.theta)  # self.theta — прогноз на этот отсчёт
+        self.integ += self.ki * err * self.ts
+        self.omega = self.kp * err + self.integ
+        theta_now = wrap_2pi(self.theta + self.kp * err * self.ts)
+        self.theta = wrap_2pi(self.theta + self.omega * self.ts)
+        return theta_now, self.omega
+
+
+class FluxObserverO1a:
+    """O1a: поток по модели напряжения ψ_s = ∫(v − R·i)dt, ψ_r = ψ_s − L·i,
+    подавление DC-смещения LPF-интегратором `1/(s + ω_c)` с коррекцией фазы
+    `atan(ω_c/ω̂_e)`, угол — atan2 + PLL.
+
+    ``dc_release`` = (t_on, t_ramp): после t_on подавление линейно снимается до нуля за
+    t_ramp — так строится N1: начальный DC потока успевает погаснуть, дальше остаётся
+    чистый интегратор, и провал вызывает только смещение тока, а не начальное условие."""
+
+    def __init__(self, params: PmsmParams, ts: float, omega_c: float = TWO_PI * 5.0,
+                 pll_wn: float = TWO_PI * 50.0,
+                 dc_release: tuple[float, float] | None = None):
+        self.p, self.ts, self.omega_c0 = params, ts, omega_c
+        self.dc_release = dc_release
+        self.t = 0.0
+        self.psi = [0.0, 0.0]
+        self.pll = AnglePll(ts, pll_wn)
+
+    @property
+    def omega_c(self) -> float:
+        if self.dc_release is None:
+            return self.omega_c0
+        t_on, t_ramp = self.dc_release
+        return self.omega_c0 * min(1.0, max(0.0, 1.0 - (self.t - t_on) / t_ramp))
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput:
+        R, L, h, wc = self.p.R, self.p.Ld, self.ts, self.omega_c
+        for k in (0, 1):
+            e = v_ab_applied[k] - R * i_ab_meas[k]
+            self.psi[k] += h * (e - wc * self.psi[k])
+        pr_a = self.psi[0] - L * i_ab_meas[0]
+        pr_b = self.psi[1] - L * i_ab_meas[1]
+        theta = math.atan2(pr_b, pr_a)
+        w = self.pll.omega
+        if wc > 0.0 and abs(w) > 1e-6:
+            theta -= math.atan(wc / w)
+        th, om = self.pll.update(theta)
+        self.t += h
+        return ObserverOutput(th, om, math.hypot(pr_a, pr_b) - self.p.psi_f)
+
+
+def make_n1(params: PmsmParams, ts: float) -> FluxObserverO1a:
+    """N1 (§5): O1a без подавления DC-смещения — негативный контроль; подавление
+    снимается за 50–150 мс, после этого — чистый интегратор."""
+    return FluxObserverO1a(params, ts, dc_release=(0.05, 0.1))
+
+
+class DqCurrentController:
+    """ПИ токов в dq с развязкой; полоса `omega_cc`, параметры — модели алгоритма."""
+
+    def __init__(self, params: PmsmParams, ts: float, omega_cc: float = TWO_PI * 100.0):
+        self.p, self.ts = params, ts
+        self.kp_d, self.ki_d = params.Ld * omega_cc, params.R * omega_cc
+        self.kp_q, self.ki_q = params.Lq * omega_cc, params.R * omega_cc
+        self.int_d = self.int_q = 0.0
+
+    def update(self, i_dq: tuple[float, float], ref_dq: tuple[float, float],
+               omega_e: float) -> tuple[float, float]:
+        ed, eq = ref_dq[0] - i_dq[0], ref_dq[1] - i_dq[1]
+        self.int_d += self.ki_d * ed * self.ts
+        self.int_q += self.ki_q * eq * self.ts
+        vd = self.kp_d * ed + self.int_d - omega_e * self.p.Lq * i_dq[1]
+        vq = self.kp_q * eq + self.int_q + omega_e * (self.p.Ld * i_dq[0] + self.p.psi_f)
+        return vd, vq
+
+
+def park(a: float, b: float, th: float) -> tuple[float, float]:
+    c, s = math.cos(th), math.sin(th)
+    return c * a + s * b, -s * a + c * b
+
+
+def inv_park(d: float, q: float, th: float) -> tuple[float, float]:
+    c, s = math.cos(th), math.sin(th)
+    return c * d - s * q, s * d + c * q
+
+
+def effective_voltage(log: list[tuple[float, float]], k: int, drive: DriveConfig
+                      ) -> tuple[float, float]:
+    """Среднее напряжение на интервале [t_{k−1}, t_k] по журналу команд и номинальной
+    `t_d` — то, что известно алгоритму (не истина объекта)."""
+    ts, td = drive.ts, drive.t_d
+    acc_a = acc_b = 0.0
+    n = 8
+    for j in range(n):
+        t = (k - 1 + (j + 0.5) / n) * ts
+        idx = math.floor((t - td) / ts + 1e-12)
+        if 0 <= idx < len(log):
+            acc_a += log[idx][0]
+            acc_b += log[idx][1]
+    return acc_a / n, acc_b / n
+
+
+@dataclass
+class RunResult:
+    t: np.ndarray
+    theta_e: np.ndarray
+    omega_e: np.ndarray
+    theta_hat: dict[str, np.ndarray]
+    omega_hat: dict[str, np.ndarray]
+
+    def e_theta(self, name: str) -> np.ndarray:
+        return angle_error(self.theta_e, self.theta_hat[name])
+
+
+def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
+                      observers: dict[str, Observer], frames: int,
+                      iq_ref: Callable[[float], float] = lambda t: 0.0,
+                      ctrl_params: PmsmParams | None = None) -> RunResult:
+    """P0.5-A: FOC по истинному углу, кандидаты параллельно (§6). θ_dq/ω_dq, которые
+    получает наблюдатель, — его собственная предыдущая оценка, не угол FOC."""
+    drive, rng = plant.drive, make_rng(seed)
+    ctrl = DqCurrentController(ctrl_params or plant.params, drive.ts)
+    log: list[tuple[float, float]] = []
+    own = {n: (0.0, 0.0) for n in observers}
+    th_hat = {n: np.empty(frames) for n in observers}
+    om_hat = {n: np.empty(frames) for n in observers}
+    t_arr, th_arr, om_arr = np.empty(frames), np.empty(frames), np.empty(frames)
+    for k in range(frames):
+        tr = plant.truth()
+        i_ab = meas.sample(tr, rng)
+        v_eff = effective_voltage(log, k, drive)
+        for name, obs in observers.items():
+            out = obs.step(v_eff, i_ab, *own[name])
+            own[name] = (out.theta_e, out.omega_e)
+            th_hat[name][k], om_hat[name][k] = out.theta_e, out.omega_e
+        t_arr[k], th_arr[k], om_arr[k] = tr.t, tr.theta_e, tr.omega_e
+        i_dq = park(*i_ab, tr.theta_e)
+        v_dq = ctrl.update(i_dq, (0.0, iq_ref(tr.t)), tr.omega_e)
+        v_ab = inv_park(*v_dq, tr.theta_e + tr.omega_e * (drive.t_d + 0.5 * drive.ts))
+        log.append(plant.command(*v_ab))
+        plant.advance()
+    return RunResult(t_arr, th_arr, om_arr, th_hat, om_hat)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
