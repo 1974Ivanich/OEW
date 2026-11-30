@@ -559,6 +559,128 @@ class FluxObserverO1a:
         return ObserverOutput(th, om, math.hypot(pr_a, pr_b) - self.p.psi_f)
 
 
+class FluxObserverO1b:
+    """O1b: нелинейный наблюдатель потока класса VESC (Ortega):
+    `dx/dt = v − R·i + (γ/2)·(ψf² − |x − L·i|²)·(x − L·i)`, ψ_r = x − L·i, угол — atan2 + PLL.
+    `γ = ω_obs/ψf²` — радиальная полоса `ω_obs`. Ошибку `R` компенсирует медленная
+    адаптация `R̂` по знаку радиальной невязки при `|ω̂_e|` выше порога."""
+
+    def __init__(self, params: PmsmParams, ts: float, omega_obs: float = TWO_PI * 400.0,
+                 pll_wn: float = TWO_PI * 50.0, r_adapt: float = 0.0):
+        self.p, self.ts = params, ts
+        self.gamma = omega_obs / params.psi_f ** 2
+        self.r_hat, self.r_adapt = params.R, r_adapt
+        self.x = [params.psi_f, 0.0]
+        self.pll = AnglePll(ts, pll_wn)
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput:
+        L, h, psi = self.p.Ld, self.ts, self.p.psi_f
+        eta = [self.x[k] - L * i_ab_meas[k] for k in (0, 1)]
+        err = psi * psi - (eta[0] ** 2 + eta[1] ** 2)
+        for k in (0, 1):
+            self.x[k] += h * (v_ab_applied[k] - self.r_hat * i_ab_meas[k]
+                              + 0.5 * self.gamma * err * eta[k])
+        if self.r_adapt and abs(self.pll.omega) > 0.1 * abs(self.p.p * 165.0):
+            self.r_hat = max(0.0, self.r_hat - self.r_adapt * err * h)
+        eta = [self.x[k] - L * i_ab_meas[k] for k in (0, 1)]
+        th, om = self.pll.update(math.atan2(eta[1], eta[0]))
+        return ObserverOutput(th, om, err)
+
+
+def _expm(a: np.ndarray) -> np.ndarray:
+    """exp(A) масштабированием и возведением в квадрат (без scipy)."""
+    n = max(0, int(math.ceil(math.log2(max(np.abs(a).sum(axis=1).max(), 1e-12)))) + 1)
+    b = a / (1 << n)
+    out, term = np.eye(a.shape[0]), np.eye(a.shape[0])
+    for k in range(1, 12):
+        term = term @ b / k
+        out = out + term
+    for _ in range(n):
+        out = out @ out
+    return out
+
+
+class LuenbergerO2:
+    """O2-4 / O2-5: нелинейный наблюдатель в форме дискретного EKF (дискретный LQE,
+    пересчитываемый вдоль траектории, §5.2), синтез под фактический `Ts`.
+
+    Состояние ведётся в αβ: `[iα, iβ, ω_e, θ_e]` (+ `T_m` для O2-5). При `Ld = Lq` это
+    взаимно-однозначно `[Id, Iq, ω, θ_err]` §5 через `θ_err = θ_e − θ_dq`; выход
+    `θ̂_e = θ_dq + θ̂_err`. O2-4: `dω/dt = 0` (случайное блуждание), без `J` и `T_m`.
+    O2-5: `dω_m/dt = (T_e − T_m)/J`, `dT_m/dt = 0`. Переход — `exp(A·Ts)` якобиана,
+    прогноз — RK4 нелинейной модели по `Ts`."""
+
+    def __init__(self, params: PmsmParams, ts: float, with_load: bool = False,
+                 omega0: float = 0.0, q_i: float = 1e-2, q_w: float | None = None,
+                 q_t: float = 10.0, r_meas: float = 0.02 ** 2):
+        # O2-4: ω — случайное блуждание; O2-5: ω по механике, шум только в T_m
+        # (q_w = 4e6 в O2-5 при объекте-динамометре расходится, S4/модель (б)).
+        if q_w is None:
+            q_w = 0.0 if with_load else 4e6
+        self.p, self.ts, self.with_load = params, ts, with_load
+        n = 5 if with_load else 4
+        self.x = np.zeros(n)
+        self.x[2] = omega0
+        self.P = np.diag([1.0, 1.0, (abs(omega0) + 100.0) ** 2, math.pi ** 2]
+                         + ([10.0] if with_load else []))
+        q = [q_i, q_i, q_w, 0.0] + ([q_t] if with_load else [])
+        self.Q = np.diag(q) * ts
+        self.Rm = np.eye(2) * r_meas
+        self.H = np.zeros((2, n))
+        self.H[0, 0] = self.H[1, 1] = 1.0
+
+    def _f(self, x: np.ndarray, v: tuple[float, float]) -> np.ndarray:
+        P = self.p
+        ia, ib, w, th = x[0], x[1], x[2], x[3]
+        s, c = math.sin(th), math.cos(th)
+        dx = np.zeros_like(x)
+        dx[0] = (v[0] - P.R * ia + w * P.psi_f * s) / P.Ld
+        dx[1] = (v[1] - P.R * ib - w * P.psi_f * c) / P.Ld
+        dx[3] = w
+        if self.with_load:
+            iq = -ia * s + ib * c
+            dx[2] = P.p * (1.5 * P.p * P.psi_f * iq - x[4]) / P.J
+        return dx
+
+    def _jac(self, x: np.ndarray) -> np.ndarray:
+        P = self.p
+        ia, ib, w, th = x[0], x[1], x[2], x[3]
+        s, c = math.sin(th), math.cos(th)
+        n = len(x)
+        a = np.zeros((n, n))
+        a[0, 0] = a[1, 1] = -P.R / P.Ld
+        a[0, 2], a[0, 3] = P.psi_f * s / P.Ld, w * P.psi_f * c / P.Ld
+        a[1, 2], a[1, 3] = -P.psi_f * c / P.Ld, w * P.psi_f * s / P.Ld
+        a[3, 2] = 1.0
+        if self.with_load:
+            k = P.p * 1.5 * P.p * P.psi_f / P.J
+            a[2, 0], a[2, 1] = -k * s, k * c
+            a[2, 3] = k * (-ia * c - ib * s)
+            a[2, 4] = -P.p / P.J
+        return a
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput:
+        h, x = self.ts, self.x
+        k1 = self._f(x, v_ab_applied)
+        k2 = self._f(x + 0.5 * h * k1, v_ab_applied)
+        k3 = self._f(x + 0.5 * h * k2, v_ab_applied)
+        k4 = self._f(x + h * k3, v_ab_applied)
+        F = _expm(self._jac(x) * h)
+        x = x + h / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
+        Pm = F @ self.P @ F.T + self.Q
+        y = np.asarray(i_ab_meas) - x[:2]
+        S = Pm[:2, :2] + self.Rm
+        K = Pm[:, :2] @ np.linalg.inv(S)
+        x = x + K @ y
+        self.P = (np.eye(len(x)) - K @ self.H) @ Pm
+        x[3] = wrap_2pi(x[3])
+        self.x = x
+        theta_err = wrap_pi(x[3] - theta_dq)
+        return ObserverOutput(wrap_2pi(theta_dq + theta_err), float(x[2]), float(y @ y))
+
+
 O0_KP_STD, O0_KI_STD = 500_000, 5_000            # FOC_DEFAULT_PLL_KP/KI (foc.c)
 O0R_KP, O0R_KI = 30_064_771, 674_652             # O0-R: f_n = 25 Гц, ζ = 0.7 (§5)
 _Q32 = float(1 << 32)
