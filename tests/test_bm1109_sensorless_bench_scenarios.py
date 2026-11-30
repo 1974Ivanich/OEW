@@ -1,0 +1,75 @@
+"""§6–§7 ТЗ v0.10: сценарии P0.5-A, ранжирование и воспроизводимость report.json."""
+from __future__ import annotations
+
+import inspect
+import math
+from pathlib import Path
+
+import pytest
+
+from tools import bm1109_sensorless_bench as sb
+
+CASES = [("S2-10", "a", (1.0, 1.0), 1), ("S4", "a", (1.0, 1.0), 1), ("S4", "b", (1.0, 1.0), 1)]
+
+
+@pytest.fixture(scope="module")
+def lib_path(tmp_path_factory) -> Path:
+    return sb.build_o0_library(tmp_path_factory.mktemp("o0s"))
+
+
+@pytest.fixture(scope="module")
+def results(lib_path) -> dict:
+    return sb.run_plan(CASES, lib_path)
+
+
+@pytest.mark.implementation
+def test_article_observer_has_observer_signature():
+    params = tuple(inspect.signature(sb.ArticleObserverO2J.step).parameters)[1:]
+    assert params == sb.OBSERVER_STEP_PARAMS
+
+
+@pytest.mark.implementation
+def test_plan_is_declared_before_run():
+    cases = sb.plan(10, full=False)
+    assert len(cases) == len(sb.RANK_SCENARIOS) * 2 * 9 * 10
+    assert set(sb.RANKED).isdisjoint(sb.DIAGNOSTIC)
+    assert "O0-R" in sb.DIAGNOSTIC and "N1" in sb.DIAGNOSTIC
+
+
+@pytest.mark.physics
+def test_dyno_profile_drives_true_speed():
+    sc = sb.scenarios()["S3"]
+    plant = sb.PmsmPlant(sb.PmsmParams())
+    plant.speed_profile = sc.profile
+    for _ in range(2500):
+        plant.advance()
+    tr = plant.truth()
+    assert tr.omega_m == pytest.approx(sc.profile(tr.t), rel=1e-12)
+    assert tr.theta_m == pytest.approx(0.5 * 165.0 * 0.5 ** 2 / 1.0, rel=1e-3)
+
+
+@pytest.mark.implementation
+def test_theta0_depends_only_on_seed():
+    assert sb.theta0_for_seed(3) == sb.theta0_for_seed(3) != sb.theta0_for_seed(4)
+
+
+@pytest.mark.integration
+def test_report_json_is_byte_reproducible(results, lib_path):
+    again = sb.run_plan(CASES, lib_path)
+    assert sb.report_json(results, 1) == sb.report_json(again, 1)
+    text = sb.report_json(results, 1)
+    assert str(Path.home()) not in text and "time" not in text.split('"results"')[0]
+
+
+@pytest.mark.integration
+def test_run_plan_independent_of_workers(results, lib_path):
+    assert sb.run_plan(CASES[:1], lib_path, workers=2) == {
+        sb.case_key(CASES[0]): results[sb.case_key(CASES[0])]}
+
+
+@pytest.mark.integration
+def test_rank_excludes_diagnostic_rows(results):
+    summ = sb.rank(results, 1)
+    assert set(summ["ranking"]) <= set(sb.RANKED)
+    assert summ["candidates"]["N1"]["fails_S4_b"] is True
+    assert not math.isnan(summ["candidates"]["O2-4"]["J_inf_deg"])

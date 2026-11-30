@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import json
 import math
 import shutil
 import struct
@@ -355,6 +356,7 @@ class PmsmPlant:
         self._queue: list[tuple[float, float, float]] = []
         self._v_now = (0.0, 0.0)
         self.speed_locked = False
+        self.speed_profile: Callable[[float], float] | None = None
 
     # напряжение
     def command(self, v_alpha: float, v_beta: float) -> tuple[float, float]:
@@ -393,11 +395,14 @@ class PmsmPlant:
         c, s = math.cos(th_e), math.sin(th_e)
         v_d = c * v_ab[0] + s * v_ab[1]
         v_q = -s * v_ab[0] + c * v_ab[1]
+        if self.speed_profile is not None:
+            w_m = self.speed_profile(t)
         w_e = P.p * w_m
         did = (v_d - P.R * i_d + w_e * P.Lq * i_q) / P.Ld
         diq = (v_q - P.R * i_q - w_e * (P.Ld * i_d + P.psi_f)) / P.Lq
         te = 1.5 * P.p * (P.psi_f * i_q + (P.Ld - P.Lq) * i_d * i_q)
-        dw = 0.0 if self.speed_locked else (te - self.load(t) - P.B * w_m) / P.J
+        dw = 0.0 if self.speed_locked or self.speed_profile is not None else \
+            (te - self.load(t) - P.B * w_m) / P.J
         return np.array([did, diq, dw, w_m])
 
     def _i_ab(self, x: np.ndarray) -> tuple[float, float]:
@@ -421,6 +426,8 @@ class PmsmPlant:
             k4 = self._deriv(x + h * k3, v_ab, t + h)
             self.x = x + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
             self.t = t + h
+            if self.speed_profile is not None:
+                self.x[2] = self.speed_profile(self.t)
 
     def truth(self) -> Truth:
         P = self.params
@@ -802,7 +809,8 @@ class RunResult:
 def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                       observers: dict[str, Observer], frames: int,
                       iq_ref: Callable[[float], float] = lambda t: 0.0,
-                      ctrl_params: PmsmParams | None = None) -> RunResult:
+                      ctrl_params: PmsmParams | None = None,
+                      iq_cmd: Callable[[Truth], float] | None = None) -> RunResult:
     """P0.5-A: FOC по истинному углу, кандидаты параллельно (§6). θ_dq/ω_dq, которые
     получает наблюдатель, — его собственная предыдущая оценка, не угол FOC."""
     drive, rng = plant.drive, make_rng(seed)
@@ -822,11 +830,266 @@ def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
             th_hat[name][k], om_hat[name][k] = out.theta_e, out.omega_e
         t_arr[k], th_arr[k], om_arr[k] = tr.t, tr.theta_e, tr.omega_e
         i_dq = park(*i_ab, tr.theta_e)
-        v_dq = ctrl.update(i_dq, (0.0, iq_ref(tr.t)), tr.omega_e)
+        iq = iq_cmd(tr) if iq_cmd is not None else iq_ref(tr.t)
+        v_dq = ctrl.update(i_dq, (0.0, iq), tr.omega_e)
         v_ab = inv_park(*v_dq, tr.theta_e + tr.omega_e * (drive.t_d + 0.5 * drive.ts))
         log.append(plant.command(*v_ab))
         plant.advance()
     return RunResult(t_arr, th_arr, om_arr, th_hat, om_hat)
+
+
+class ArticleObserverO2J:
+    """O2-J (контрольный вариант S9, вне ранжирования): наблюдатель (65) статьи с её
+    постоянной `J` (рис. 7–12). Явный `f` + неявная инжекция
+    `(I + Ts·J·C)·x⁺ = x⁻ + Ts·J·y` (§5.2: только контроль, не результат).
+    Своя система dq с углом `φ`; после шага `θ̂_err` переносится в `φ`
+    (поворот `Î_d, Î_q`), так что `θ̂_e = φ`."""
+
+    def __init__(self, params: PmsmParams, ts: float, omega_m0: float = 0.0,
+                 j: np.ndarray = ARTICLE_J):
+        self.p, self.ts = params, ts
+        self.J = j
+        self.x = np.array([0.0, 0.0, omega_m0, 0.0, 0.0])
+        self.phi = 0.0
+        self.m_inv = np.linalg.inv(np.eye(5) + ts * j @ ARTICLE_C)
+
+    def _f(self, x: np.ndarray, u: tuple[float, float]) -> np.ndarray:
+        P = self.p
+        i_d, i_q, w, th, tm = x
+        s, c = math.sin(th), math.cos(th)
+        te = 1.5 * P.p * (i_d * i_q * (P.Ld - P.Lq) + P.psi_f * (i_q * c - i_d * s))
+        return np.array([
+            (-P.R * i_d + P.p * P.Lq * w * i_q + P.p * w * P.psi_f * s + u[0]) / P.Ld,
+            (-P.R * i_q - P.p * P.Ld * w * i_d - P.p * w * P.psi_f * c + u[1]) / P.Lq,
+            (te - P.B * w - tm) / P.J, 0.0, 0.0])
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput:
+        h = self.ts
+        y = np.array(park(*i_ab_meas, self.phi))
+        u = park(*v_ab_applied, self.phi)
+        x = self.m_inv @ (self.x + h * self._f(self.x, u) + h * self.J @ y)
+        resid = float(np.sum((y - x[:2]) ** 2))
+        c, s = math.cos(x[3]), math.sin(x[3])
+        x[0], x[1] = c * x[0] + s * x[1], -s * x[0] + c * x[1]
+        theta = wrap_2pi(self.phi + x[3])
+        x[3] = 0.0
+        self.x = x
+        w_e = self.p.p * float(x[2])
+        self.phi = wrap_2pi(theta + w_e * h)
+        return ObserverOutput(theta, w_e, resid)
+
+
+# --- сценарии §6 (P0.5-A), объявлены до прогона ------------------------------------
+
+N_MAX = 165.0                       # ω_m точки статьи = n_max стенда (§2)
+IQ_RUN = 5.0
+RANKED = ("O0", "O1a", "O1b", "O2-4", "O2-5")
+DIAGNOSTIC = ("O0-R", "N1", "O2-J")
+MISMATCH_GRID = tuple((r, psi) for r in (0.7, 1.0, 1.3) for psi in (0.7, 1.0, 1.3))
+RANK_SCENARIOS = ("S2-2", "S2-5", "S2-10", "S3")
+MEAS_MODELS = ("a", "b")
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """Сценарий P0.5-A. `profile` — скорость вала от динамометра (None — вал свободен,
+    скорость держит ПИ по истинной скорости); окно метрик — `t ≥ t_win` и
+    `|ω_m| ≥ w_win`."""
+    name: str
+    duration: float
+    t_win: float
+    profile: Callable[[float], float] | None
+    iq: Callable[[float], float] = lambda t: IQ_RUN
+    load: Callable[[float], float] | None = None
+    w_win: float = 0.0
+
+
+def _ramp(t0: float, t1: float, w0: float, w1: float) -> Callable[[float], float]:
+    return lambda t: w0 + (w1 - w0) * min(1.0, max(0.0, (t - t0) / (t1 - t0)))
+
+
+def _const(w: float) -> Callable[[float], float]:
+    return lambda t: w
+
+
+def scenarios() -> dict[str, Scenario]:
+    tl = 1.5 * PmsmParams().p * PmsmParams().psi_f * 10.0     # K_T·I_base = 10.5 Н·м
+    out = {f"S2-{k}": Scenario(f"S2-{k}", 1.0, 0.5, _const(N_MAX * k / 100.0))
+           for k in (2, 5, 10)}
+    out["S3"] = Scenario("S3", 1.2, 0.0, _ramp(0.0, 1.0, 0.0, N_MAX), w_win=0.1 * N_MAX)
+    out["S4"] = Scenario("S4", 0.5, 0.25, _const(N_MAX))
+    out["S5"] = Scenario("S5", 0.9, 0.2, None,
+                         load=lambda t: tl if 0.3 <= t < 0.6 else 0.0)
+    out["S6"] = Scenario("S6", 0.8, 0.0, _ramp(0.2, 0.7, N_MAX, 0.0),
+                         iq=_const(-IQ_RUN), w_win=0.1 * N_MAX)
+    out["S7"] = Scenario("S7", 1.4, 0.0, _ramp(0.2, 1.2, N_MAX, -N_MAX), w_win=0.1 * N_MAX)
+    for k in (50, 100, 150):
+        out[f"S9-{k}"] = Scenario(f"S9-{k}", 0.5, 0.25, _const(N_MAX * k / 100.0))
+    return out
+
+
+class SpeedPi:
+    """ПИ скорости для S5 (вал свободен), по истинной скорости — P0.5-A."""
+
+    def __init__(self, ref: float, ts: float, kp: float = 0.5, ki: float = 20.0,
+                 iq_max: float = 15.0):
+        self.ref, self.ts, self.kp, self.ki, self.iq_max = ref, ts, kp, ki, iq_max
+        self.integ = IQ_RUN * 0.0
+
+    def __call__(self, tr: "Truth") -> float:
+        e = self.ref - tr.omega_m
+        self.integ = min(self.iq_max, max(-self.iq_max, self.integ + self.ki * e * self.ts))
+        return min(self.iq_max, max(-self.iq_max, self.kp * e + self.integ))
+
+
+def theta0_for_seed(seed: int) -> float:
+    """Начальный электрический угол объекта — от seed, неизвестен наблюдателям."""
+    return float(np.random.default_rng([seed, 0x7E7A]).uniform(0.0, TWO_PI))
+
+
+def build_candidates(lib: ctypes.CDLL | None, obs_params: PmsmParams, drive: DriveConfig,
+                     omega_m0: float, names: Sequence[str]) -> dict[str, Observer]:
+    """`omega_m0` — заданная скорость в момент пуска (известна алгоритму из задания)."""
+    w_e0 = obs_params.p * omega_m0
+    make: dict[str, Callable[[], Observer]] = {
+        "O0": lambda: O0Adapter(lib, obs_params, drive),
+        "O0-R": lambda: O0Adapter(lib, obs_params, drive, O0R_KP, O0R_KI),
+        "O1a": lambda: FluxObserverO1a(obs_params, drive.ts),
+        "N1": lambda: make_n1(obs_params, drive.ts),
+        "O1b": lambda: FluxObserverO1b(obs_params, drive.ts),
+        "O2-4": lambda: LuenbergerO2(obs_params, drive.ts, omega0=w_e0),
+        "O2-5": lambda: LuenbergerO2(obs_params, drive.ts, with_load=True, omega0=w_e0),
+        "O2-J": lambda: ArticleObserverO2J(obs_params, drive.ts, omega_m0=omega_m0),
+    }
+    return {n: make[n]() for n in names}
+
+
+def _stats(e: np.ndarray) -> dict[str, float]:
+    a = np.abs(e)
+    return {"rms": float(np.sqrt(np.mean(e * e))), "max": float(np.max(a)),
+            "p95": float(np.percentile(a, 95))}
+
+
+def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple[float, float],
+             seed: int, names: Sequence[str], drive: DriveConfig = DriveConfig()
+             ) -> dict[str, dict[str, float]]:
+    """Один прогон: объект статьи, наблюдатели с параметрами `R·r`, `ψf·psi`."""
+    P = PmsmParams()
+    w0 = scen.profile(0.0) if scen.profile is not None else N_MAX
+    plant = PmsmPlant(P, drive, omega_m0=w0, theta0=theta0_for_seed(seed), load=scen.load)
+    plant.speed_profile = scen.profile
+    mm = MeasurementModel.ideal() if meas == "a" else MeasurementModel.mismatched()
+    obs = build_candidates(lib, P.scaled(r=mismatch[0], psi=mismatch[1]), drive, w0, names)
+    frames = int(round(scen.duration / drive.ts))
+    iq_cmd = SpeedPi(N_MAX, drive.ts) if scen.profile is None else None
+    r = run_observer_only(plant, mm, seed, obs, frames, iq_ref=scen.iq, iq_cmd=iq_cmd)
+    mask = (r.t >= scen.t_win) & (np.abs(r.omega_e) >= P.p * scen.w_win)
+    out = {}
+    for n in names:
+        e = r.e_theta(n)
+        finite = bool(np.all(np.isfinite(e)) and np.all(np.isfinite(r.omega_hat[n])))
+        e = np.nan_to_num(e, nan=math.pi)
+        bad = np.nonzero(np.abs(e) >= math.radians(15.0))[0]
+        conv = float(r.t[bad[-1] + 1]) if len(bad) and bad[-1] + 1 < len(e) else (
+            0.0 if not len(bad) else float("inf"))
+        st = {k: math.degrees(v) for k, v in _stats(e[mask]).items()}
+        ew = np.nan_to_num(r.omega_hat[n] - r.omega_e, nan=1e9)[mask]
+        st.update({"w_rms": float(np.sqrt(np.mean(ew * ew))), "w_max": float(np.max(np.abs(ew))),
+                   "t_conv": conv, "finite": finite})
+        out[n] = st
+    return out
+
+
+def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, float], int]]:
+    """Набор прогонов, объявленный до прогона: ранжирующая сетка + S4/S5–S7/S9 без
+    рассогласования."""
+    cases = [(s, m, mm, k) for s in RANK_SCENARIOS for m in MEAS_MODELS
+             for mm in MISMATCH_GRID for k in range(1, seeds + 1)]
+    if full:
+        cases += [(s, m, (1.0, 1.0), k) for s in ("S4", "S5", "S6", "S7", "S9-50", "S9-100",
+                                                  "S9-150")
+                  for m in MEAS_MODELS for k in range(1, seeds + 1)]
+    return cases
+
+
+_WORKER_LIB: ctypes.CDLL | None = None
+
+
+def _worker_init(lib_path: str) -> None:
+    global _WORKER_LIB
+    _WORKER_LIB = load_o0_library(Path(lib_path))
+
+
+def _worker_run(case: tuple[str, str, tuple[float, float], int]):
+    scen, meas, mm, seed = case
+    return case, run_case(_WORKER_LIB, scenarios()[scen], meas, mm, seed, RANKED + DIAGNOSTIC)
+
+
+def run_plan(cases, lib_path: Path, workers: int = 1) -> dict:
+    """Прогон плана; результат не зависит от числа процессов (сортировка по ключу)."""
+    if workers <= 1:
+        _worker_init(str(lib_path))
+        res = [_worker_run(c) for c in cases]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(workers, initializer=_worker_init,
+                                 initargs=(str(lib_path),)) as ex:
+            res = list(ex.map(_worker_run, cases, chunksize=1))
+    return {case_key(c): r for c, r in res}
+
+
+def case_key(c) -> str:
+    s, m, (r, psi), k = c
+    return f"{s}|{m}|R{r:.1f}|psi{psi:.1f}|seed{k:02d}"
+
+
+def rank(results: dict, seeds: int) -> dict:
+    """§7: гейты, неинфериорность в S4 против O0, J∞ = max по S2/S3 и сетке M среднего
+    по seed RMS e_θ, tie-break по парным разностям."""
+    t_crit, delta = 1.833, 0.5
+
+    def rms(s, m, mm, n):
+        return np.array([results[case_key((s, m, mm, k))][n]["rms"] for k in range(1, seeds + 1)])
+
+    def present(s, m, mm):
+        return all(case_key((s, m, mm, k)) in results for k in range(1, seeds + 1))
+
+    j_inf, worst, rep = {}, {}, {}
+    for n in RANKED + DIAGNOSTIC:
+        cells = {(s, m, mm): float(np.mean(rms(s, m, mm, n)))
+                 for s in RANK_SCENARIOS for m in MEAS_MODELS for mm in MISMATCH_GRID
+                 if present(s, m, mm)}
+        key = max(cells, key=lambda c: cells[c]) if cells else None
+        j_inf[n] = cells[key] if key else float("nan")
+        worst[n] = f"{key[0]}|{key[1]}|R{key[2][0]:.1f}|psi{key[2][1]:.1f}" if key else None
+        diverged = [k for k, v in results.items() if not v[n]["finite"]]
+        rep[n] = {"J_inf_deg": j_inf[n], "worst_cell": worst[n], "diverged_runs": len(diverged)}
+    s4 = {}
+    if present("S4", "a", (1.0, 1.0)) and present("S4", "b", (1.0, 1.0)):
+        base = rms("S4", "a", (1.0, 1.0), "O0")
+        for n in RANKED + DIAGNOSTIC:
+            d = rms("S4", "a", (1.0, 1.0), n) - base
+            ub = float(np.mean(d) + t_crit * np.std(d, ddof=1) / math.sqrt(seeds)) \
+                if seeds > 1 else float(np.mean(d))
+            s4[n] = {"mean_d_deg": float(np.mean(d)), "upper_deg": ub, "non_inferior": ub <= delta}
+            rep[n]["S4_non_inferior_vs_O0"] = s4[n]
+        n1 = rms("S4", "b", (1.0, 1.0), "N1")
+        rep["N1"]["fails_S4_b"] = bool(np.mean(n1) > 5.0)
+    eligible = [n for n in RANKED if rep[n]["diverged_runs"] == 0
+                and rep[n].get("S4_non_inferior_vs_O0", {}).get("non_inferior", True)]
+    order = sorted(eligible, key=lambda n: (j_inf[n], n))
+    return {"candidates": rep, "ranking": order, "winner": order[0] if order else None,
+            "rules": {"t": t_crit, "delta_deg": delta, "seeds": seeds,
+                      "grid": [list(g) for g in MISMATCH_GRID], "scenarios": list(RANK_SCENARIOS)}}
+
+
+def report_json(results: dict, seeds: int) -> str:
+    """Побайтно воспроизводимый отчёт: сортировка ключей, float через repr, без времени,
+    путей и PID."""
+    doc = {"version": "v0.10", "results": results, "summary": rank(results, seeds)}
+    return json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1,
+                      allow_nan=True) + "\n"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -835,7 +1098,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     w = sub.add_parser("golden-write", help="перегенерировать golden-трассу O0")
     w.add_argument("--reason", required=True, help="причина перегенерации (в коммит)")
     sub.add_parser("golden-check", help="сверить обёртку O0 с golden-трассой")
+    b = sub.add_parser("bench", help="прогон плана §6–§7 и report.json")
+    b.add_argument("--seeds", type=int, default=10)
+    b.add_argument("--workers", type=int, default=1)
+    b.add_argument("--rank-only", action="store_true", help="только ранжирующая сетка")
+    b.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+
+    if args.cmd == "bench":
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_plan(plan(args.seeds, full=not args.rank_only),
+                           build_o0_library(Path(tmp)), args.workers)
+        args.out.write_text(report_json(res, args.seeds), encoding="utf-8")
+        summ = rank(res, args.seeds)
+        for n, v in sorted(summ["candidates"].items()):
+            print(f"{n:5s} J_inf={v['J_inf_deg']:.2f}° worst={v['worst_cell']}")
+        print("ranking:", " > ".join(summ["ranking"]))
+        return 0
 
     if args.cmd == "golden-write":
         GOLDEN_TRACE.parent.mkdir(parents=True, exist_ok=True)
