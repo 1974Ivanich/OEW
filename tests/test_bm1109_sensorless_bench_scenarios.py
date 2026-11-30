@@ -31,9 +31,12 @@ def test_article_observer_has_observer_signature():
 @pytest.mark.implementation
 def test_plan_is_declared_before_run():
     cases = sb.plan(10, full=False)
-    assert len(cases) == len(sb.RANK_SCENARIOS) * 2 * 9 * 10
-    full = sb.plan(10)
-    assert len(full) == len(cases) + len(sb.S2_SPEEDS) * 2 * 4 * 10
+    g = len(sb.MISMATCH_GRID)
+    n_seed = sum(sb.seeds_for(s, 10) for s in sb.RANK_SCENARIOS)
+    assert len(cases) == n_seed * 2 * g
+    extra = sum(sb.seeds_for(f"S2-{v}", 10) for v in sb.S2_SPEEDS) * 2 * 8
+    assert len(sb.plan(10)) == len(cases) + extra
+    assert sb.seeds_for("S2-2", 10) == sb.seeds_for("S2-5", 10) == 20
     assert "S9-100" not in sb.scenarios()
     assert set(sb.RANKED).isdisjoint(sb.DIAGNOSTIC)
     assert "O0-R" in sb.DIAGNOSTIC and "N1" in sb.DIAGNOSTIC
@@ -66,8 +69,16 @@ def test_report_json_is_byte_reproducible(results, lib_path):
 
 @pytest.mark.integration
 def test_run_plan_independent_of_workers(results, lib_path):
-    assert sb.run_plan(CASES[:1], lib_path, workers=2) == {
-        sb.case_key(CASES[0]): results[sb.case_key(CASES[0])]}
+    pooled = sb.run_plan(CASES, lib_path, workers=4)
+    assert sb.report_json(pooled, 1) == sb.report_json(results, 1)
+
+
+@pytest.mark.implementation
+def test_window_types_declared():
+    w = {k: sb.window_info(v) for k, v in sb.scenarios().items()}
+    assert w["S2-2"]["type"] == w["S4"]["type"] == "steady"
+    assert w["S3"]["type"] == w["S6"]["type"] == w["S7"]["type"] == "traj"
+    assert w["S2-2"]["el_revs"] >= 10.0
 
 
 @pytest.mark.integration

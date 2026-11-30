@@ -897,7 +897,22 @@ MISMATCH_GRID = tuple((r, psi) for r in (0.7, 1.0, 1.3) for psi in (0.7, 1.0, 1.
 S2_SPEEDS = (2, 5, 10, 15, 20, 30)          # % n_max
 RANK_SCENARIOS = tuple(f"S2-{k}" for k in S2_SPEEDS) + (
     "S3", "S4", "S5", "S6", "S7", "S9-50", "S9-150")
-GRID_20 = tuple((r, psi) for r in (0.8, 1.2) for psi in (0.8, 1.2)) + ((1.0, 1.0),)
+GRID_20 = tuple((r, psi) for r in (0.8, 1.0, 1.2) for psi in (0.8, 1.0, 1.2))
+BELOW_OBSERVABILITY = ("S2-2",)            # отдельная строка, в минимум не входит
+DOUBLE_SEEDS = ("S2-2", "S2-5")            # 2× seed: 1 seed из 10 = 10 % метрики
+
+
+def seeds_for(scen: str, seeds: int) -> int:
+    return 2 * seeds if scen in DOUBLE_SEEDS else seeds
+
+
+def window_info(sc: "Scenario") -> dict:
+    """Тип окна: `steady` — установившийся режим, `traj` — RMS по траектории (рампа)."""
+    if sc.profile is None or sc.w_win == 0.0 and sc.profile(0.0) == sc.profile(sc.duration):
+        w = abs(sc.profile(0.0)) if sc.profile is not None else N_MAX
+        revs = (sc.duration - sc.t_win) * PmsmParams().p * w / TWO_PI
+        return {"type": "steady", "el_revs": round(revs, 3)}
+    return {"type": "traj", "w_win_rad_s": sc.w_win}
 LOCK_DEG = 10.0
 MEAS_MODELS = ("a", "b")
 
@@ -1018,14 +1033,14 @@ def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple
 
 
 def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, float], int]]:
-    """План v0.11, объявлен до прогона: все сценарии × сетка ±30 % × (а)/(б) × seed;
-    `full` добавляет углы ±20 % для S2 (главный результат — минимальная скорость)."""
-    seeds_r = range(1, seeds + 1)
+    """План v0.11, объявлен до прогона: все сценарии × сетка ±30 % × (а)/(б) × seed
+    (S2-2/S2-5 — 2× seed); `full` добавляет 8 клеток ±20 % для S2 (минимальная скорость)."""
     cases = [(s, m, mm, k) for s in RANK_SCENARIOS for m in MEAS_MODELS
-             for mm in MISMATCH_GRID for k in seeds_r]
+             for mm in MISMATCH_GRID for k in range(1, seeds_for(s, seeds) + 1)]
     if full:
         cases += [(f"S2-{v}", m, mm, k) for v in S2_SPEEDS for m in MEAS_MODELS
-                  for mm in GRID_20 if mm not in MISMATCH_GRID for k in seeds_r]
+                  for mm in GRID_20 if mm not in MISMATCH_GRID
+                  for k in range(1, seeds_for(f"S2-{v}", seeds) + 1)]
     return cases
 
 
@@ -1066,20 +1081,23 @@ def rank(results: dict, seeds: int) -> dict:
     max доли захватов в худшей клетке, затем min `J∞` по медиане; диагностика (O0-R, N1,
     O2-J) — те же метрики, вне порядка. Неинфериорность в S4 — по (а) и (б)."""
     t_crit, delta = 1.833, 0.5
-    seeds_r = range(1, seeds + 1)
 
     def vals(s, m, mm, n, f="rms"):
-        return np.array([results[case_key((s, m, mm, k))][n][f] for k in seeds_r])
+        return np.array([results[case_key((s, m, mm, k))][n][f]
+                         for k in range(1, seeds_for(s, seeds) + 1)])
 
     def present(s, m, mm):
-        return all(case_key((s, m, mm, k)) in results for k in seeds_r)
+        return all(case_key((s, m, mm, k)) in results
+                   for k in range(1, seeds_for(s, seeds) + 1))
 
     def cell_name(c):
         return f"{c[0]}|{c[1]}|R{c[2][0]:.1f}|psi{c[2][1]:.1f}"
 
     rep = {}
     for n in RANKED + DIAGNOSTIC:
-        cells = [(s, m, mm) for s in RANK_SCENARIOS for m in MEAS_MODELS
+        cells = [(s, m, mm) for s in RANK_SCENARIOS if s not in BELOW_OBSERVABILITY
+                 for m in MEAS_MODELS for mm in MISMATCH_GRID if present(s, m, mm)]
+        below = [(s, m, mm) for s in BELOW_OBSERVABILITY for m in MEAS_MODELS
                  for mm in MISMATCH_GRID if present(s, m, mm)]
         cap = {c: float(np.mean(vals(*c, n) <= LOCK_DEG)) for c in cells}
         med = {c: float(np.median(vals(*c, n))) for c in cells}
@@ -1089,12 +1107,19 @@ def rank(results: dict, seeds: int) -> dict:
             c_cap = min(cells, key=lambda c: (cap[c], -med[c]))
             c_med = max(cells, key=lambda c: med[c])
             c_mean = max(cells, key=lambda c: mean[c])
-            r.update({"capture_min": cap[c_cap], "capture_worst_cell": cell_name(c_cap),
+            r.update({"full_capture_cells": sum(1 for c in cells if cap[c] == 1.0),
+                      "cells": len(cells), "capture_mean": float(np.mean(list(cap.values()))),
+                      "capture_min": cap[c_cap], "capture_worst_cell": cell_name(c_cap),
                       "J_inf_median_deg": med[c_med], "J_inf_median_cell": cell_name(c_med),
                       "J_inf_mean_deg": mean[c_mean], "J_inf_mean_cell": cell_name(c_mean)})
-            legacy = [c for c in cells if c[0] in ("S2-2", "S2-5", "S2-10", "S3")]
-            if legacy:
-                r["J_inf_v0_10_deg"] = max(mean[c] for c in legacy)
+        if below:
+            r["below_observability"] = {
+                cell_name(c): {"capture": float(np.mean(vals(*c, n) <= LOCK_DEG)),
+                               "median_deg": float(np.median(vals(*c, n)))} for c in below}
+        legacy = [(s, m, mm) for s in ("S2-2", "S2-5", "S2-10", "S3") for m in MEAS_MODELS
+                  for mm in MISMATCH_GRID if present(s, m, mm)]
+        if legacy:
+            r["J_inf_v0_10_deg"] = max(float(np.mean(vals(*c, n)[:seeds])) for c in legacy)
         # главный результат: минимальная скорость S2, начиная с которой во всех клетках
         # ±20 % и обеих моделях медиана RMS ≤ 10°
         ok = []
@@ -1129,12 +1154,20 @@ def rank(results: dict, seeds: int) -> dict:
                     for m in MEAS_MODELS))
 
     order = sorted((n for n in RANKED if eligible(n)),
-                   key=lambda n: (-rep[n]["capture_min"], rep[n]["J_inf_median_deg"], n))
+                   key=lambda n: (-rep[n]["full_capture_cells"], -rep[n]["capture_mean"],
+                                  rep[n]["J_inf_median_deg"], n))
     return {"candidates": rep, "ranking": order, "winner": order[0] if order else None,
             "rules": {"version": "v0.11", "t": t_crit, "delta_deg": delta, "seeds": seeds,
                       "lock_deg": LOCK_DEG, "grid": [list(g) for g in MISMATCH_GRID],
                       "grid_20": [list(g) for g in GRID_20],
-                      "scenarios": list(RANK_SCENARIOS)}}
+                      "scenarios": list(RANK_SCENARIOS),
+                      "below_observability": list(BELOW_OBSERVABILITY),
+                      "seeds_by_scenario": {sc: seeds_for(sc, seeds) for sc in RANK_SCENARIOS},
+                      "windows": {k: window_info(v) for k, v in scenarios().items()},
+                      "order": ["full_capture_cells desc", "capture_mean desc",
+                                "J_inf_median_deg asc", "name"],
+                      "o0_arithmetic": "fixed-point C (src/observer.c, src/pll.c); "
+                                       "others float64"}}
 
 
 def report_json(results: dict, seeds: int) -> str:
@@ -1156,12 +1189,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     b.add_argument("--workers", type=int, default=1)
     b.add_argument("--rank-only", action="store_true", help="только ранжирующая сетка")
     b.add_argument("--out", type=Path, required=True)
+    b.add_argument("--reuse", type=Path, action="append", default=[],
+                   help="report.json с уже посчитанными прогонами (тот же код)")
     args = ap.parse_args(argv)
 
     if args.cmd == "bench":
+        cases = plan(args.seeds, full=not args.rank_only)
+        old: dict = {}
+        for path in args.reuse:
+            old.update(json.loads(path.read_text(encoding="utf-8"))["results"])
+        todo = [c for c in cases if case_key(c) not in old]
+        print(f"прогонов: {len(cases)}, переиспользовано: {len(cases) - len(todo)}")
         with tempfile.TemporaryDirectory() as tmp:
-            res = run_plan(plan(args.seeds, full=not args.rank_only),
-                           build_o0_library(Path(tmp)), args.workers)
+            res = run_plan(todo, build_o0_library(Path(tmp)), args.workers)
+        res.update({case_key(c): old[case_key(c)] for c in cases if case_key(c) in old})
         args.out.write_text(report_json(res, args.seeds), encoding="utf-8")
         summ = rank(res, args.seeds)
         for n, v in sorted(summ["candidates"].items()):
