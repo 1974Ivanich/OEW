@@ -1075,12 +1075,89 @@ def case_key(c) -> str:
     return f"{s}|{m}|R{r:.1f}|psi{psi:.1f}|seed{k:02d}"
 
 
+REPORT_VERSION = "v0.11"
+PLAN_REV = 3
+
+# Односторонний квантиль t (95 %) по числу степеней свободы. Таблица, а не scipy:
+# прогон не должен зависеть от стороннего пакета. При seeds = 10 t = 1.833.
+_T95 = {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895,
+        8: 1.860, 9: 1.833, 10: 1.812, 11: 1.796, 12: 1.782, 13: 1.771, 14: 1.761,
+        15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734, 19: 1.729, 20: 1.725, 21: 1.721,
+        22: 1.717, 23: 1.714, 24: 1.711, 25: 1.708, 26: 1.706, 27: 1.703, 28: 1.701,
+        29: 1.699, 30: 1.697, 40: 1.684, 60: 1.671, 120: 1.658}
+
+
+def t_crit_for(df: int) -> float:
+    """Квантиль t (односторонний 95 %) для df = seeds − 1. Зашитая 1.833 верна только
+    для df = 9: при другом числе seed'ов гейт неинфериорности менял бы уровень ошибки."""
+    if df < 1:
+        raise ValueError(f"df = {df}: нужно ≥ 1")
+    if df in _T95:
+        return _T95[df]
+    keys = sorted(_T95)
+    if df > keys[-1]:
+        hi = keys[-1]
+        return 1.645 + (_T95[hi] - 1.645) * (hi / df) ** 2
+    lo = max(k for k in keys if k < df)
+    hi = min(k for k in keys if k > df)
+    return _T95[lo] + (_T95[hi] - _T95[lo]) * (df - lo) / (hi - lo)
+
+
+def plan_digest(seeds: int) -> str:
+    """sha256 объявленного плана: версия, сетки, сценарии с окнами и числом seed'ов,
+    полный список случаев. Прогон, посчитанный по другому коду или другому плану,
+    к переиспользованию не годится — хеш это ловит."""
+    sc = scenarios()
+    doc = {
+        "version": REPORT_VERSION, "rev": PLAN_REV, "seeds": seeds,
+        "grid": [list(g) for g in MISMATCH_GRID],
+        "grid_20": [list(g) for g in GRID_20],
+        "scenarios": {k: [round(v.duration, 9), round(v.t_win, 9), seeds_for(k, seeds),
+                          round(v.w_win, 9)] for k, v in sorted(sc.items())},
+        "cases": sorted(case_key(c) for c in plan(seeds)),
+    }
+    blob = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def load_reuse(paths, seeds: int, allow_mismatch: bool = False) -> tuple[dict, list[str]]:
+    """Записи из чужих report.json. Отчёт без полей схемы v0.11 (`mean`, `locked`)
+    отбрасывается построчно: такие числа посчитаны другим окном и другой метрикой.
+    Отчёт с чужим `plan_hash` не принимается вовсе (`allow_mismatch` — только осознанно)."""
+    want = plan_digest(seeds)
+    merged: dict = {}
+    notes: list[str] = []
+    for path in paths:
+        path = Path(path)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        rules = (doc.get("summary") or {}).get("rules") or {}
+        have = rules.get("plan_hash")
+        if have is not None and have != want:
+            msg = f"{path.name}: plan_hash {have[:12]} ≠ текущего {want[:12]} — план/код другой"
+            if not allow_mismatch:
+                raise ValueError(msg + "; переиспользование запрещено (--reuse-anyway отменяет)")
+            notes.append(msg + " — принято по --reuse-anyway")
+        elif have is None:
+            notes.append(f"{path.name}: без plan_hash (отчёт до rev3) — фильтр по схеме записи")
+        kept = dropped = 0
+        for key, rec in (doc.get("results") or {}).items():
+            if all(isinstance(x, dict) and "mean" in x and "locked" in x for x in rec.values()):
+                merged[key] = rec
+                kept += 1
+            else:
+                dropped += 1
+        notes.append(f"{path.name}: принято {kept}, отброшено {dropped}")
+        if dropped:
+            notes.append(f"{path.name}: у {dropped} записей нет mean/locked — посчитаны v0.11pre")
+    return merged, notes
+
+
 def rank(results: dict, seeds: int) -> dict:
     """§7 v0.11. Клетка — (сценарий, модель измерения, рассогласование). По клетке:
     доля захватов (seed с RMS e_θ ≤ 10°), медиана и среднее RMS. Ранжирование RANKED:
     max доли захватов в худшей клетке, затем min `J∞` по медиане; диагностика (O0-R, N1,
     O2-J) — те же метрики, вне порядка. Неинфериорность в S4 — по (а) и (б)."""
-    t_crit, delta = 1.833, 0.5
+    t_crit, delta = t_crit_for(max(seeds - 1, 1)), 0.5
 
     def vals(s, m, mm, n, f="rms"):
         return np.array([results[case_key((s, m, mm, k))][n][f]
@@ -1121,26 +1198,49 @@ def rank(results: dict, seeds: int) -> dict:
         if legacy:
             r["J_inf_v0_10_deg"] = max(float(np.mean(vals(*c, n)[:seeds])) for c in legacy)
         # главный результат: минимальная скорость S2, начиная с которой во всех клетках
-        # ±20 % и обеих моделях медиана RMS ≤ 10°
-        ok = []
-        for v in S2_SPEEDS:
-            cs = [(f"S2-{v}", m, mm) for m in MEAS_MODELS for mm in GRID_20]
-            ok.append(all(present(*c) for c in cs) and
-                      all(np.median(vals(*c, n)) <= LOCK_DEG for c in cs))
-        vmin = None
-        for i, v in enumerate(S2_SPEEDS):
-            if all(ok[i:]):
-                vmin = v
-                break
-        r["min_speed_pct_20"] = vmin if any(ok) else None
+        # ±20 % и обеих моделях медиана RMS ≤ 10°. Рядом — компаньоны, чтобы «None» не
+        # оставался единственным ответом: номинальная клетка, вектор по скоростям и клетка,
+        # которая критерий ломает.
+        def _vmin(cell_list) -> tuple[int | None, list[dict]]:
+            passed: list[bool | None] = []
+            rows: list[dict] = []
+            for v in S2_SPEEDS:
+                cs = [(f"S2-{v}", m, mm) for m in MEAS_MODELS for mm in cell_list]
+                missing = [c for c in cs if not present(*c)]
+                if missing:
+                    passed.append(None)
+                    rows.append({"speed": v, "ok": None, "missing_cells": len(missing),
+                                 "missing_example": cell_name(missing[0])})
+                    continue
+                med = {c: float(np.median(vals(*c, n))) for c in cs}
+                c_w = max(cs, key=lambda c: med[c])
+                passed.append(all(x <= LOCK_DEG for x in med.values()))
+                rows.append({"speed": v, "ok": passed[-1], "worst_cell": cell_name(c_w),
+                             "worst_median_deg": med[c_w]})
+            vmin = None
+            for i, v in enumerate(S2_SPEEDS):
+                if any(x is not False for x in passed[:i]):
+                    continue          # ниже не измерено или прошло: утверждать нельзя
+                if all(x is True for x in passed[i:]):
+                    vmin = v
+                    break
+            return vmin, rows
+
+        vmin20, rows20 = _vmin(GRID_20)
+        vmin_nom, _ = _vmin(((1.0, 1.0),))
+        r["min_speed_pct_20"] = vmin20
+        r["min_speed_20_breakdown"] = rows20
+        r["min_speed_break_cell"] = next((b.get("worst_cell") for b in rows20
+                                         if b["ok"] is False), None)
+        r["min_speed_pct_20_nominal"] = vmin_nom
         rep[n] = r
     if present("S4", "a", (1.0, 1.0)) and present("S4", "b", (1.0, 1.0)):
         for m in MEAS_MODELS:
             base = vals("S4", m, (1.0, 1.0), "O0")
             for n in RANKED + DIAGNOSTIC:
                 d = vals("S4", m, (1.0, 1.0), n) - base
-                ub = float(np.mean(d) + t_crit * np.std(d, ddof=1) / math.sqrt(seeds)) \
-                    if seeds > 1 else float(np.mean(d))
+                ub = float(np.mean(d) + t_crit * np.std(d, ddof=1) / math.sqrt(len(d))) \
+                    if len(d) > 1 else float(np.mean(d))
                 rep[n][f"S4_{m}_non_inferior_vs_O0"] = {
                     "mean_d_deg": float(np.mean(d)), "upper_deg": ub,
                     "non_inferior": ub <= delta}
@@ -1157,15 +1257,29 @@ def rank(results: dict, seeds: int) -> dict:
                    key=lambda n: (-rep[n]["full_capture_cells"], -rep[n]["capture_mean"],
                                   rep[n]["J_inf_median_deg"], n))
     return {"candidates": rep, "ranking": order, "winner": order[0] if order else None,
-            "rules": {"version": "v0.11", "t": t_crit, "delta_deg": delta, "seeds": seeds,
-                      "lock_deg": LOCK_DEG, "grid": [list(g) for g in MISMATCH_GRID],
+            "rules": {"version": REPORT_VERSION, "rev": PLAN_REV, "t": t_crit,
+                      "t_rule": "односторонний 95 %, df = seeds − 1", "delta_deg": delta,
+                      "seeds": seeds, "seeds_by_scenario": {sc: seeds_for(sc, seeds)
+                                                            for sc in RANK_SCENARIOS},
+                      "lock_deg": LOCK_DEG,
+                      "metric": "по клетке: доля seed с RMS e_θ ≤ lock_deg, медиана и среднее "
+                                "RMS; главная цифра — медиана, не среднее",
+                      "grid": [list(g) for g in MISMATCH_GRID],
                       "grid_20": [list(g) for g in GRID_20],
+                      "ranking_grid": "±30 % (grid), 9 клеток × 2 модели; клетки ±20 % в "
+                                      "ранжирование не входят",
+                      "vmin_grid": "±20 % (grid_20), 9 клеток × 2 модели, медиана RMS",
+                      "vmin_note": "монотонно: скорость засчитывается, только если проходят "
+                                   "все более высокие; компаньоны min_speed_20_breakdown / "
+                                   "min_speed_break_cell / min_speed_pct_20_nominal поясняют "
+                                   "отказ",
+                      "legacy_slice": "J_inf_v0_10_deg — первые `seeds` seed'ов, сравнимо с v0.10",
                       "scenarios": list(RANK_SCENARIOS),
                       "below_observability": list(BELOW_OBSERVABILITY),
-                      "seeds_by_scenario": {sc: seeds_for(sc, seeds) for sc in RANK_SCENARIOS},
                       "windows": {k: window_info(v) for k, v in scenarios().items()},
                       "order": ["full_capture_cells desc", "capture_mean desc",
                                 "J_inf_median_deg asc", "name"],
+                      "plan_hash": plan_digest(seeds),
                       "o0_arithmetic": "fixed-point C (src/observer.c, src/pll.c); "
                                        "others float64"}}
 
@@ -1173,7 +1287,7 @@ def rank(results: dict, seeds: int) -> dict:
 def report_json(results: dict, seeds: int) -> str:
     """Побайтно воспроизводимый отчёт: сортировка ключей, float через repr, без времени,
     путей и PID."""
-    doc = {"version": "v0.11", "results": results, "summary": rank(results, seeds)}
+    doc = {"version": REPORT_VERSION, "results": results, "summary": rank(results, seeds)}
     return json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1,
                       allow_nan=True) + "\n"
 
@@ -1190,23 +1304,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     b.add_argument("--rank-only", action="store_true", help="только ранжирующая сетка")
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--reuse", type=Path, action="append", default=[],
-                   help="report.json с уже посчитанными прогонами (тот же код)")
+                   help="report.json с уже посчитанными прогонами (тот же план: сверяется plan_hash)")
+    b.add_argument("--reuse-anyway", action="store_true",
+                   help="принять чужие записи даже при несовпадении plan_hash (осознанно)")
     args = ap.parse_args(argv)
 
     if args.cmd == "bench":
         cases = plan(args.seeds, full=not args.rank_only)
-        old: dict = {}
-        for path in args.reuse:
-            old.update(json.loads(path.read_text(encoding="utf-8"))["results"])
+        try:
+            old, notes = load_reuse(args.reuse, args.seeds, allow_mismatch=args.reuse_anyway)
+        except ValueError as exc:
+            print(f"reuse: {exc}", file=sys.stderr)
+            return 2
+        for line in notes:
+            print(f"reuse: {line}")
         todo = [c for c in cases if case_key(c) not in old]
-        print(f"прогонов: {len(cases)}, переиспользовано: {len(cases) - len(todo)}")
+        print(f"прогонов: {len(cases)}, переиспользовано: {len(cases) - len(todo)}, "
+              f"досчитать: {len(todo)}")
         with tempfile.TemporaryDirectory() as tmp:
             res = run_plan(todo, build_o0_library(Path(tmp)), args.workers)
         res.update({case_key(c): old[case_key(c)] for c in cases if case_key(c) in old})
         args.out.write_text(report_json(res, args.seeds), encoding="utf-8")
         summ = rank(res, args.seeds)
         for n, v in sorted(summ["candidates"].items()):
-            print(f"{n:5s} J_inf={v['J_inf_deg']:.2f}° worst={v['worst_cell']}")
+            if "capture_min" not in v:
+                print(f"{n:5s} нет полных клеток в этом прогоне")
+                continue
+            print(f"{n:5s} захват 10/10 {v['full_capture_cells']}/{v['cells']}, "
+                  f"доля {v['capture_mean']:.2f}, медиана {v['J_inf_median_deg']:.1f}°, "
+                  f"худшая {v['capture_worst_cell']}, v_min ±20 % = {v['min_speed_pct_20']}")
         print("ranking:", " > ".join(summ["ranking"]))
         return 0
 
