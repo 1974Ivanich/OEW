@@ -516,17 +516,17 @@ class AnglePll:
 
 class FluxObserverO1a:
     """O1a: поток по модели напряжения ψ_s = ∫(v − R·i)dt, ψ_r = ψ_s − L·i,
-    подавление DC-смещения LPF-интегратором `1/(s + ω_c)` с коррекцией фазы
+    подавление DC-смещения LPF-интегратором `1/(s + ω_c)`, `ω_c = max(κ·|ω̂_e|, ω_c,min)`, с коррекцией фазы
     `atan(ω_c/ω̂_e)`, угол — atan2 + PLL.
 
     ``dc_release`` = (t_on, t_ramp): после t_on подавление линейно снимается до нуля за
     t_ramp — так строится N1: начальный DC потока успевает погаснуть, дальше остаётся
     чистый интегратор, и провал вызывает только смещение тока, а не начальное условие."""
 
-    def __init__(self, params: PmsmParams, ts: float, omega_c: float = TWO_PI * 5.0,
-                 pll_wn: float = TWO_PI * 50.0,
+    def __init__(self, params: PmsmParams, ts: float, kappa: float = 0.2,
+                 omega_c_min: float = 1.0, pll_wn: float = TWO_PI * 50.0,
                  dc_release: tuple[float, float] | None = None):
-        self.p, self.ts, self.omega_c0 = params, ts, omega_c
+        self.p, self.ts, self.kappa, self.omega_c_min = params, ts, kappa, omega_c_min
         self.dc_release = dc_release
         self.t = 0.0
         self.psi = [0.0, 0.0]
@@ -534,10 +534,12 @@ class FluxObserverO1a:
 
     @property
     def omega_c(self) -> float:
+        """Правило ТЗ v0.10 §5.6: `ω_c = max(κ·|ω̂_e|, ω_c,min)`, объявлено до прогона."""
+        wc = max(self.kappa * abs(self.pll.omega), self.omega_c_min)
         if self.dc_release is None:
-            return self.omega_c0
+            return wc
         t_on, t_ramp = self.dc_release
-        return self.omega_c0 * min(1.0, max(0.0, 1.0 - (self.t - t_on) / t_ramp))
+        return wc * min(1.0, max(0.0, 1.0 - (self.t - t_on) / t_ramp))
 
     def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
              theta_dq: float, omega_dq: float) -> ObserverOutput:
