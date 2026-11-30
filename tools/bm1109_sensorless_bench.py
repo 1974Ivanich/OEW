@@ -129,6 +129,7 @@ def load_o0_library(path: Path) -> ctypes.CDLL:
             ("PLL_Init", (pll_p, i32, i32), None),
             ("PLL_Update", (pll_p, i32, i32), None),
             ("PLL_GetTheta", (pll_p,), i32),
+            ("PLL_GetFluxTheta", (pll_p,), i32),
             ("PLL_GetSpeed", (pll_p,), i32),
             ("PLL_IsValid", (pll_p,), u8),
             ("o0_layout", (ctypes.POINTER(i32), i32), i32)):
@@ -556,6 +557,39 @@ class FluxObserverO1a:
         th, om = self.pll.update(theta)
         self.t += h
         return ObserverOutput(th, om, math.hypot(pr_a, pr_b) - self.p.psi_f)
+
+
+O0_KP_STD, O0_KI_STD = 500_000, 5_000            # FOC_DEFAULT_PLL_KP/KI (foc.c)
+O0R_KP, O0R_KI = 30_064_771, 674_652             # O0-R: f_n = 25 Гц, ζ = 0.7 (§5)
+_Q32 = float(1 << 32)
+
+
+class O0Adapter:
+    """O0/O0-R на объекте статьи: C-код `BEMF_Update`+`PLL_Update` как есть, параметры
+    BEMF — модели алгоритма. Напряжение в Q15 от `U_DC` (32768 = U_DC, как `prev_valpha`
+    в `foc.c`), ток в мА; угол — `PLL_GetFluxTheta`, скорость — `omega_q31` за цикл."""
+
+    def __init__(self, lib: ctypes.CDLL, params: PmsmParams, drive: DriveConfig,
+                 kp: int = O0_KP_STD, ki: int = O0_KI_STD):
+        self.lib, self.drive = lib, drive
+        self.obs, self.pll = BEMFObserver(), PLL()
+        self.vdc_mv = int(round(drive.u_dc * 1000))
+        lib.BEMF_Init(ctypes.byref(self.obs), int(round(params.R * 1000)),
+                      int(round(params.Ld * 1e6)), int(round(drive.ts * 1e6)), self.vdc_mv)
+        lib.PLL_Init(ctypes.byref(self.pll), kp, ki)
+
+    def _q15(self, v: float) -> int:
+        return max(-32768, min(32767, int(round(v / self.drive.u_dc * 32768.0))))
+
+    def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
+             theta_dq: float, omega_dq: float) -> ObserverOutput:
+        lib, obs, pll = self.lib, ctypes.byref(self.obs), ctypes.byref(self.pll)
+        lib.BEMF_Update(obs, self._q15(v_ab_applied[0]), self._q15(v_ab_applied[1]),
+                        int(round(i_ab_meas[0] * 1000)), int(round(i_ab_meas[1] * 1000)))
+        lib.PLL_Update(pll, self.obs.emf_alpha, self.obs.emf_beta)
+        theta = (lib.PLL_GetFluxTheta(pll) & 0xFFFFFFFF) * TWO_PI / _Q32
+        omega = lib.PLL_GetSpeed(pll) * TWO_PI / _Q32 / self.drive.ts
+        return ObserverOutput(theta, omega, float(lib.BEMF_GetMagnitude(obs)))
 
 
 def make_n1(params: PmsmParams, ts: float) -> FluxObserverO1a:
