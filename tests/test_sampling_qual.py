@@ -25,6 +25,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import sampling_qual as sq  # noqa: E402
+import check_nohv_capture as chk  # noqa: E402
 from shunt_cal_campaign import SCOPE_CONTROL_BLOCKED  # noqa: E402
 
 IDN = "OWON,TAO3104A,2306027,V3.0.0"
@@ -284,3 +285,63 @@ def test_capture_report_schema_and_crc(tmp_path):
     assert len(rep["frames"]) == 2
     assert len(rep["frames"][0]["files"]) == 4
     assert rep["marker_note"].startswith("PA5=")
+
+# ------------------------------------------------- no-HV capture pre-gate
+# Структурный pre-gate перед квалификацией: те же CSV, что пишет
+# sampling_qual.py, но проверяются без железа — до любой сессии на стенде.
+def _write_frame(root, frame, channel, rows=5, header="t_s,volts,code"):
+    path = root / f"frame_{frame}_{channel}.csv"
+    body = [header] + [f"{i * 1e-6:.9f},{1.0 + 0.01 * i:.4f},{64 + i}"
+                       for i in range(rows)]
+    path.write_text("\r\n".join(body) + "\r\n", encoding="utf-8",
+                    newline="")
+    return path
+
+
+def _write_capture(root, frames=("001",), rows=5):
+    for frame in frames:
+        for channel in chk.CHANNELS:
+            _write_frame(root, frame, channel, rows)
+
+
+def test_capture_gate_accepts_well_formed_frames(tmp_path):
+    """Полный набор кадров CH1..CH4 — принимается (rc=0)."""
+    _write_capture(tmp_path, frames=("001", "002"))
+    assert chk.check_capture(tmp_path) == 0
+
+
+def test_capture_gate_rejects_empty_dir(tmp_path):
+    """Каталог без frame_*_CH*.csv — отказ, а не «нет данных = pass»."""
+    assert chk.check_capture(tmp_path) == 1
+
+
+def test_capture_gate_rejects_bad_header(tmp_path):
+    """Чужой заголовок канала — отказ."""
+    _write_capture(tmp_path)
+    _write_frame(tmp_path, "001", "CH2", header="time,volt,raw")
+    assert chk.check_capture(tmp_path) == 1
+
+
+def test_capture_gate_rejects_missing_channel(tmp_path):
+    """Пропущенный канал кадра — отказ (геометрия не полная)."""
+    _write_capture(tmp_path)
+    (tmp_path / "frame_001_CH3.csv").unlink()
+    assert chk.check_capture(tmp_path) == 1
+
+
+def test_capture_gate_rejects_row_count_mismatch(tmp_path):
+    """Разное число строк у каналов кадра — отказ."""
+    _write_capture(tmp_path)
+    _write_frame(tmp_path, "001", "CH1", rows=4)
+    assert chk.check_capture(tmp_path) == 1
+
+
+def test_capture_gate_rejects_non_monotonic_time(tmp_path, capsys):
+    """Немонотонное время внутри канала — отказ именно по времени."""
+    _write_capture(tmp_path)
+    (tmp_path / "frame_001_CH1.csv").write_text(
+        "t_s,volts,code\r\n0.000000000,1.0000,64\r\n"
+        "0.000001000,1.0100,65\r\n0.000000500,1.0200,66\r\n",
+        encoding="utf-8", newline="")
+    assert chk.check_capture(tmp_path) == 1
+    assert "not strictly increasing" in capsys.readouterr().out

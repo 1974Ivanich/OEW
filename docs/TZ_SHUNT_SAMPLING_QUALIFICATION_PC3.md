@@ -72,6 +72,13 @@
 (IDN, firmware_sha256, f_pwm, N) — формат и принципы provenance наследуются
 от `shunt_cal_campaign`.
 
+Структурный pre-gate перед любой сессией (без железа, до квалификации):
+`python tools/check_nohv_capture.py <capture_dir>` — заголовок `t_s,volts,code`,
+полный набор CH1..CH4 на кадр, одинаковое число строк в кадре, строго
+возрастающее время, непустой каталог. rc≠0 — отказ; пустые каталоги и
+«нет данных» не считаются pass. Покрыт `tests/test_sampling_qual.py`
+(`test_capture_gate_*`).
+
 ## 5. Границы и формулировка результата (v2, после приёмки заказчиком)
 
 * Результат — временнАя привязка **«ADC event → ISR marker»**: PA5 — ISR-маркер
@@ -104,7 +111,7 @@
    `firmware-bench-aperture` с provenance `--define OEW_BENCH_APERTURE=1`),
    `tools/sampling_qual.py` (capture: гейт CH1..CH4, N кадров; analyze: период по
    восходящим фронтам PA4, фаза/джиттер/межкадровый дрейф PA5, ток в точке
-   маркера, ripple, A/B-разделение), `tests/test_sampling_qual.py` (12 проверок
+   маркера, ripple, A/B-разделение), `tests/test_sampling_qual.py` (18 проверок
    на синтетических кадрах с известной геометрией).
 3. Стенд: bench-aperture-образ, щупы CH1/CH2 на шунты, CH3→PA5, CH4→PA4,
    N≥32 кадров на точке → `analyze` → вердикт.
