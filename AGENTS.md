@@ -83,6 +83,7 @@
 - постановки и ТЗ — `docs/tz/`; `archive/` — историческое, не источник истины;
 - проверки на цели (HWT/DDTT) — `docs/HWT_DDTT.md`; протоколы сессий стенда — `docs/pc3_bench_kit/`;
 - приборы стенда: ТТХ, границы применимости, чем что подтверждается — `docs/BENCH_INSTRUMENTS.md`;
+- текущая стендовая задача (захват PWM: период и окно `111`) — `docs/RUNCARD_PWM_PHASE_P0_1A.md`;
 - прошивка и отладка — `docs/agents/FLASH_DEBUG_OPENOCD.md`, `docs/agents/STM32_FW_DEBUGGING.md`;
 - знания по FOC и разбор ошибок — `OEW_FOC_KNOWLEDGE_BASE_V3.9.md`;
 - занятость файлов — `docs/AGENTS_STATUS.md`.
