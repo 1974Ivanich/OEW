@@ -53,6 +53,7 @@ def write_stand(tmp_path: Path, **probe) -> Path:
 
 
 def test_full_pipeline_passes_and_records_recovery(tmp_path: Path) -> None:
+    # DDTT-6.4-8: возврат цели в работу попадает в отчёт
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         res = run_hwt("--config", str(write_stand(tmp_path)), "run",
@@ -72,6 +73,7 @@ def test_full_pipeline_passes_and_records_recovery(tmp_path: Path) -> None:
 
 
 def test_stale_firmware_is_fail_and_scenarios_not_run(tmp_path: Path) -> None:
+    # DDTT-6.4-4: Flash цели против образа сценария
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE),
                                    corrupt_section=".text")) as srv:

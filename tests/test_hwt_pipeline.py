@@ -35,6 +35,7 @@ def latest_report(out: Path) -> dict:
 
 
 def test_list_and_preflight_pass(tmp_path: Path) -> None:
+    # DDTT-6.7-1: проверки, не требующие цели
     res = run_hwt("list")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "HW_ALIVE" in res.stdout and "HW_SAFETY_IDLE" in res.stdout
@@ -93,6 +94,7 @@ def test_simulated_hang_is_error(tmp_path: Path) -> None:
 
 
 def test_junit_written_and_parseable(tmp_path: Path) -> None:
+    # DDTT-6.5-2: отчёт формируется при любом вердикте
     import xml.etree.ElementTree as ET
     out = tmp_path / "hwt"
     assert run_hwt("run", "--sim", "--out", str(out)).returncode == 0
@@ -105,6 +107,7 @@ def test_junit_written_and_parseable(tmp_path: Path) -> None:
 
 
 def test_no_hardware_means_error_not_pass(tmp_path: Path) -> None:
+    # DDTT-6.5-1: ERROR никогда не превращается в PASS
     """Без инструментов запуск на стенде обязан дать ERROR (2), не PASS."""
     out = tmp_path / "hwt"
     res = subprocess.run(

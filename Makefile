@@ -244,8 +244,15 @@ QEMU_FOUND := $(shell test -n "$(firstword $(QEMU))" && command -v $(firstword $
 MOCK_INC = -I tests/mocks
 TEST_COMMON = tests/mocks/mock_cordic.c tests/mocks/foc_stubs.c src/foc.c src/foc_handoff_gate.c src/foc_run_policy.c src/foc_slip_policy.c src/current_reconstruct.c src/current_map_selector.c
 
-test: test-hosted test-qemu test-py test-hwt
+test: test-hosted test-qemu test-py test-hwt spec-check
 	@echo "=== TESTS OK ==="
+
+# Контракт ↔ тест и целостность дельта-спек (tools/ddtt_coverage.py).
+# Непокрытый номер DDTT из кода без вайвера — отказ 2, а не предупреждение.
+spec-check:
+	@$(PYTHON) tools/ddtt_coverage.py || exit 2
+
+.PHONY: spec-check
 
 test-hosted: tests/map_wire_protocol_test.exe
 

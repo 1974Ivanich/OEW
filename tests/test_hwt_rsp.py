@@ -72,6 +72,7 @@ def test_backend_reads_word_by_symbol_and_address() -> None:
 
 
 def test_backend_refuses_unknown_names_and_force_return() -> None:
+    # DDTT-6.2-2: отказ вместо произвольного значения
     """Имя, которого нет в DWARF, — отказ; макрос регистра (TIM1) — тоже."""
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         client = _client(srv.port)
@@ -89,6 +90,7 @@ def test_backend_refuses_unknown_names_and_force_return() -> None:
 
 
 def test_backend_reads_typed_field_by_dwarf() -> None:
+    # DDTT-6.2-4: запись в память только с явным разрешением
     """`g_motor_params.Rs_mOhm` читается по DWARF с адреса цели."""
     image = ElfImage(FIRMWARE)
     info = DwarfInfo.try_load(image)
@@ -136,6 +138,7 @@ def test_continue_without_stop_is_timeout_and_target_is_halted() -> None:
 
 
 def test_reach_reports_timeout_as_error() -> None:
+    # DDTT-6.4-7: предел времени держит хост
     with MockRspServer(make_target(str(FIRMWARE), hang=True)) as srv:
         client = _client(srv.port)
         try:
@@ -151,6 +154,7 @@ def test_reach_reports_timeout_as_error() -> None:
 
 
 def test_missing_symbol_is_contract_error() -> None:
+    # DDTT-6.7-2: нет символа в образе — отказ, а не подстановка адреса
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         client = _client(srv.port)
         try:
