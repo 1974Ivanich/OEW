@@ -5,7 +5,9 @@ Python** («Python scripting is not supported in this copy of GDB»), а
 DDTT-сценарии — это Python на хосте. GDB здесь не нужен: всё, что требуется
 (останов, аппаратные точки останова, чтение/запись памяти и регистров,
 monitor-команды), уже есть в RSP — том самом протоколе, по которому OpenOCD
-общается с GDB. Адреса символов берутся из ELF (`hwt_elf`), а не из DWARF.
+общается с GDB. Адреса символов берутся из ELF (`hwt_elf`), а типизированные
+выражения (`g_motor_params.Rs_mOhm`, `foc.observer.emf_alpha`) разрешаются по
+DWARF на хосте (`hwt_dwarf`) — GDB для этого не нужен.
 
 Дополнительная выгода: пределы времени контролирует хост на уровне сокета
 (DDTT-6.4-7), а прогон не зависит от сборки GDB на конкретном ПК.
@@ -20,9 +22,11 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 try:  # и как пакет (tools.*), и как отдельный модуль — без двойных копий
+    from .hwt_dwarf import DwarfError, DwarfInfo
     from .hwt_elf import ElfImage
     from .hwt_target import Backend, TargetError
 except ImportError:  # pragma: no cover
+    from hwt_dwarf import DwarfError, DwarfInfo  # type: ignore[no-redef]
     from hwt_elf import ElfImage  # type: ignore[no-redef]
     from hwt_target import Backend, TargetError  # type: ignore[no-redef]
 
@@ -357,7 +361,9 @@ class RspBackend(Backend):
     """API цели поверх RSP: сценарий видит `Target`, а не OpenOCD."""
 
     def __init__(self, client: RspClient, image: ElfImage, state: str,
-                 timeout_s: float = 10.0):
+                 timeout_s: float = 10.0,
+                 dwarf: Optional["DwarfInfo"] = None,
+                 allow_write: bool = False):
         self.client = client
         self.image = image
         self.state = state
@@ -365,6 +371,15 @@ class RspBackend(Backend):
         self.breakpoints: List[Tuple[int, int]] = []
         self.last_stop: str = ""
         self._info: Dict[str, Any] = {}
+        # Типизированный резолв (tools/hwt_dwarf.py). Без отладочной информации
+        # evaluate остаётся честным отказом, а не угадыванием (DDTT-6.2-2).
+        if dwarf is not None:
+            self.dwarf = dwarf
+        else:
+            self.dwarf = DwarfInfo.try_load(image) if image is not None else None
+        # Запись в память по DWARF-адресу — только явным разрешением стенда
+        # (DDTT-6.2-4: инъекции опасны; по умолчанию доступны лишь регистры).
+        self.allow_write = bool(allow_write)
 
     # соединение/состояние ───────────────────────────────────────────────
     def connect(self) -> None:
@@ -448,14 +463,33 @@ class RspBackend(Backend):
             if value is None:
                 raise TargetError(f"регистр {name} не читается транспортом")
             return value
+        if self.dwarf is not None and self.dwarf.has_debug:
+            try:
+                return self.dwarf.scalar(name, self.client)
+            except DwarfError as exc:
+                raise TargetError(f"{expr!r}: {exc}") from exc
         raise TargetError(
-            f"выражение {expr!r} транспортом RSP не поддерживается: символы и "
-            "поля структур читаются по адресу из ELF "
-            "(Target.read_u32 / Target.word_at_symbol) — API цели обязан "
-            "отказать, а не вернуть произвольное значение (DDTT-6.2-2)")
+            f"выражение {expr!r} не разрешается: в образе нет отладочной "
+            "информации (соберите с -g -gdwarf-4, см. Makefile) — API цели "
+            "обязан отказать, а не вернуть произвольное значение (DDTT-6.2-2)")
 
     def read_memory(self, addr: int, size: int) -> bytes:
         return self.client.read_memory(int(addr), int(size))
+    def evaluate_value(self, expr: str) -> Any:
+        """Значение целиком, включая составные типы (для разбора, не для сценариев).
+
+        `evaluate` возвращает только скаляр: сценарий сравнивает число, и
+        «структура вместо числа» прошла бы проверку молча. Для дампа структур,
+        массивов и вложенных полей — этот метод (tools/dbg.py пользуется им).
+        """
+        if self.dwarf is None or not self.dwarf.has_debug:
+            raise TargetError(f"выражение {expr!r} не разрешается: в образе нет "
+                              "отладочной информации (-g -gdwarf-4)")
+        try:
+            return self.dwarf.resolve(expr, self.client)
+        except DwarfError as exc:
+            raise TargetError(f"{expr!r}: {exc}") from exc
+
 
     def write_memory(self, addr: int, data: bytes) -> None:
         self.client.write_memory(int(addr), data)
@@ -465,8 +499,27 @@ class RspBackend(Backend):
         if name.startswith("$"):
             self.client.write_register(name[1:], int(value))
             return
-        raise TargetError(f"запись {expr!r} транспортом RSP не поддерживается "
-                          "(только регистры ядра)")
+        if not self.allow_write:
+            raise TargetError(
+                f"запись {expr!r}: доступ к памяти по DWARF-адресу запрещён "
+                "без явного разрешения стенда (allow_write; DDTT-6.2-4)")
+        if self.dwarf is None or not self.dwarf.has_debug:
+            raise TargetError(f"запись {expr!r}: в образе нет отладочной "
+                              "информации — адрес поля неизвестен")
+        try:
+            target = self.dwarf.resolve(name, self.client)
+        except DwarfError as exc:
+            raise TargetError(f"{expr!r}: {exc}") from exc
+        if target.address is None or target.size <= 0:
+            raise TargetError(f"{expr!r}: у значения нет адреса и размера — "
+                              "запись невозможна")
+        number = int(value)
+        try:
+            raw = number.to_bytes(target.size, "little", signed=number < 0)
+        except OverflowError as exc:
+            raise TargetError(f"{number} не помещается в {target.size} байт "
+                              f"({target.type_name})") from exc
+        self.client.write_memory(target.address, raw)
 
     def force_return(self, value: int) -> None:
         raise TargetError(

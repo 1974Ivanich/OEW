@@ -8,6 +8,7 @@ import pytest
 
 from tests.mock_rsp_server import MockRspServer, make_target
 from tools import hwt_stm32g4
+from tools.hwt_dwarf import DwarfInfo
 from tools.hwt_elf import ElfImage
 from tools.hwt_rsp import (RspBackend, RspClient, RspError, decode_packet,
                           encode_packet)
@@ -70,17 +71,56 @@ def test_backend_reads_word_by_symbol_and_address() -> None:
             client.close()
 
 
-def test_backend_refuses_symbolic_expressions_and_force_return() -> None:
+def test_backend_refuses_unknown_names_and_force_return() -> None:
+    """Имя, которого нет в DWARF, — отказ; макрос регистра (TIM1) — тоже."""
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         client = _client(srv.port)
         try:
             backend = RspBackend(client, ElfImage(FIRMWARE), "reset-halt")
-            for expr in ("TIM1->BDTR", "g_motor_params.Rs_mOhm", "vfc.f_e_hz"):
+            for expr in ("TIM1->BDTR", "нет_такой_переменной",
+                         "g_motor_params.нет_такого_поля"):
                 with pytest.raises(TargetError):
                     backend.evaluate(expr)
             assert backend.evaluate("$pc") == srv.state.registers["pc"]
             with pytest.raises(TargetError):
                 backend.force_return(0)
+        finally:
+            client.close()
+
+
+def test_backend_reads_typed_field_by_dwarf() -> None:
+    """`g_motor_params.Rs_mOhm` читается по DWARF с адреса цели."""
+    image = ElfImage(FIRMWARE)
+    info = DwarfInfo.try_load(image)
+    if info is None:
+        pytest.skip("образ без отладочной информации (make clean && make)")
+    with MockRspServer(make_target(str(FIRMWARE))) as srv:
+        client = _client(srv.port)
+        try:
+            var = info.var("g_motor_params")
+            tdesc = info._type_of(var.type_ref)
+            while tdesc.kind == "typedef" and tdesc.target is not None:
+                tdesc = tdesc.target
+            offset = {m.name: m for m in tdesc.members}["Rs_mOhm"].offset
+            srv.state._write(var.address + offset, 1234, 4)
+
+            backend = RspBackend(client, image, "reset-halt")
+            assert backend.evaluate("g_motor_params.Rs_mOhm") == 1234
+            # составное значение через evaluate — отказ (сценарий ждёт число),
+            # целиком — только через evaluate_value
+            with pytest.raises(TargetError):
+                backend.evaluate("g_motor_params")
+            tree = backend.evaluate_value("g_motor_params")
+            assert tree.flat()["Rs_mOhm"] == 1234
+
+            # запись по DWARF-адресу запрещена без явного разрешения стенда
+            with pytest.raises(TargetError) as exc:
+                backend.set_value("g_motor_params.Rs_mOhm", 7)
+            assert "allow_write" in str(exc.value)
+
+            writer = RspBackend(client, image, "reset-halt", allow_write=True)
+            writer.set_value("g_motor_params.Rs_mOhm", 7)
+            assert backend.evaluate("g_motor_params.Rs_mOhm") == 7
         finally:
             client.close()
 
@@ -119,6 +159,33 @@ def test_missing_symbol_is_contract_error() -> None:
                 backend.break_at("нет_такого_символа")
         finally:
             client.close()
+
+
+def test_dbg_cli_reads_field_and_refuses_bad_field(capsys) -> None:
+    """CLI tools/dbg.py: то же чтение, что у сценария, но интерактивно."""
+    from tools import dbg
+
+    image = ElfImage(FIRMWARE)
+    info = DwarfInfo.try_load(image)
+    if info is None:
+        pytest.skip("образ без отладочной информации (make clean && make)")
+    with MockRspServer(make_target(str(FIRMWARE))) as srv:
+        var = info.var("g_motor_params")
+        tdesc = info._type_of(var.type_ref)
+        while tdesc.kind == "typedef" and tdesc.target is not None:
+            tdesc = tdesc.target
+        offset = {m.name: m for m in tdesc.members}["Rs_mOhm"].offset
+        srv.state._write(var.address + offset, 99, 4)
+
+        rc = dbg.main(["--elf", str(FIRMWARE), "--port", str(srv.port),
+                       "eval", "g_motor_params.Rs_mOhm"])
+        assert rc == 0
+        assert "99" in capsys.readouterr().out
+
+        rc = dbg.main(["--elf", str(FIRMWARE), "--port", str(srv.port),
+                       "eval", "g_motor_params.нет_поля"])
+        assert rc == 2
+        assert "ОТКАЗ" in capsys.readouterr().err
 
 
 def test_connection_refused_is_clear_error() -> None:

@@ -83,6 +83,11 @@ CFLAGS += -DSTM32G474xx
 CFLAGS += -ffunction-sections -fdata-sections -std=c99
 CFLAGS += -Werror=misleading-indentation -Werror=implicit-function-declaration
 CFLAGS += -DPWM_OEW_ADC_TRIGGER_REVISION=0x4F455731u
+# Отладочная информация для tools/hwt_dwarf.py (типизированный резолв символов
+# поверх RSP: `tools/dbg.py eval "g_motor_params.Rs_mOhm"`). В .bin не попадает —
+# debug-секции не ALLOC, образ прошивки не меняется. Версия DWARF закреплена:
+# парсер поддержан для 2–5, но 4 — то, на чём он проверен (тесты tests/test_hwt_dwarf.py).
+CFLAGS += -g -gdwarf-4
 # Стенд OEW (ПК-3): направление счёта энкодера инвертировано — сборка энкодера
 # даёт обратный счёт, из-за чего критерий 4 перехода V/f→RUN в foc.c не
 # выполнялся. Обоснование и физика — в src/encoder.c (ENC_INVERT_DIR).
