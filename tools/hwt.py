@@ -197,14 +197,17 @@ def resolve_tool(explicit: Optional[str], names: Sequence[str],
 class AdapterLock:
     """Один отладчик — один владелец.
 
-    Занятый адаптер даёт ERROR без ожидания (DDTT-6.6-2). Признаки аварийного
-    завершения прежнего владельца обнаруживаются и сообщаются, но чужие
-    процессы не завершаются и цель не сбрасывается (DDTT-6.6-3).
+    Занятый адаптер даёт ERROR без ожидания (DDTT-6.6-2). Признак аварийного
+    завершения прежнего владельца (pid не отвечает) снимается и перехватывается
+    через тот же O_EXCL: если в гонке замок успел взять другой процесс, это
+    снова ERROR. Чужие процессы не завершаются и цель не сбрасывается
+    (DDTT-6.6-3) — факт перехвата пишется в `note` и попадает в отчёт.
     """
 
     def __init__(self, path: Path):
         self.path = path
         self.held = False
+        self.note = ""
 
     def acquire(self) -> Optional[str]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,10 +222,26 @@ class AdapterLock:
                 return (f"отладчик занят процессом pid={pid} "
                         f"({owner.get('host', '?')}, {owner.get('time', '?')}); "
                         f"дождитесь его завершения или удалите {self.path}")
-            return (f"найден признак аварийного завершения прежнего владельца "
-                    f"({owner.get('pid', '?')} не работает) — блокировка "
-                    f"считается устаревшей и перехвачена; прежний процесс не "
-                    f"завершался, цель не сбрасывалась")
+            # Устаревший замок: снимаем и забираем. Проверка «жив ли» и захват
+            # не атомарны, поэтому решает всё равно O_EXCL: проигравший гонку
+            # получает тот же отказ, что и при живом владельце.
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                return (f"отладчик занят: блокировку {self.path} перехватил "
+                        "другой процесс; повторите запуск позже")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            self.held = True
+            self.note = (f"найден признак аварийного завершения прежнего "
+                         f"владельца (pid={pid if pid else '?'} не работает): "
+                         "блокировка снята и перехвачена; прежний процесс не "
+                         "завершался, цель не сбрасывалась")
+            return None
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
         self.held = True
@@ -834,6 +853,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             return write_reports(outdir, meta, [CaseResult(
                 id="HWT_ADAPTER_LOCK", verdict=VERDICT_ERROR, error=problem)])
         meta["adapter_lock"] = str(lock.path)
+        if lock.note:
+            meta["adapter_lock_note"] = lock.note
+            print(f"  блокировка: {lock.note}")
 
     results: List[CaseResult] = []
     aborted = False

@@ -16,7 +16,9 @@
 | T-009 | FR-010 | `DwarfInfo.try_load` глотает битый DWARF, `evaluate` отказывает | `tests/test_hwt_dwarf.py::test_no_debug_info_is_detected` |
 | T-010 | — | `docs/HWT_DDTT.md`: снято утверждение «только символ + смещение»; строка в `docs/AGENTS_STATUS.md` | ревью текста; расхождение с кодом ловит `make spec-check` только структурно |
 | T-011 | — | гейт покрытия: `tools/ddtt_coverage.py`, `tools/ddtt_waivers.txt`, `make spec-check` | `tests/test_ddtt_coverage.py`, сам `make spec-check` |
-| T-012 | — | **ДОЛГ.** Тесты на занятый адаптер и на неубивание чужих процессов (`DDTT-6.6-2`, `DDTT-6.6-3`) | нет; номера стоят в `tools/ddtt_waivers.txt` с причиной |
+| T-012 | — | `DDTT-6.6-2`/`6.6-3`: тесты блокировки адаптера. По ходу найден дефект — устаревший замок сообщал «перехвачена», но не перехватывался: прогон навсегда вставал в ERROR. Теперь снимается и забирается через тот же `O_EXCL` (проигравший гонку получает отказ), факт перехвата идёт в отчёт | `tests/test_hwt_adapter_lock.py` (4 теста) |
+| T-013 | — | `DDTT-6.1-3`: сценарий не импортирует транспорт (`hwt_rsp`/`hwt_elf`/`hwt_gdbside`/`hwt_sim`) — проверка по AST `tests/target/*.py`; у `Target` нет методов с `break` в имени, `reach` принимает символ | `tests/test_hwt_api_contracts.py::test_scenarios_do_not_import_the_transport`, `::test_breakpoints_take_a_symbol_not_an_address` |
+| T-014 | — | `DDTT-6.1-6`: у проверки есть имя, факт и ожидание; JUnit печатает «получено X, ожидалось Y» | `tests/test_hwt_api_contracts.py::test_check_keeps_name_actual_and_expected`, `::test_junit_failure_names_actual_and_expected` |
 
 ## Покрытие требований
 
@@ -47,8 +49,8 @@ python tools/dbg.py eval "g_motor_params.Rs_mOhm"   # терминал 2: жив
 
 * Локальные переменные в кадре (`DW_OP_fbreg`): нужен разбор кадра стека —
   отдельная задача, без неё выражение обязано отказывать.
-* Привязка `DDTT-6.1-3`, `DDTT-6.1-6` к тестам: это структурные свойства API
-  цели, проверяются ревью; если решим автоматизировать — менять формат
-  `Target`/`Check` и писать тест, а не номер в комментарии.
 * Запись в память из `hwt.py`: `allow_write` не включается, пока нет сценария,
   которому это нужно (инъекции в силовых схемах — только no-HV, DDTT §8).
+
+Список вайверов `tools/ddtt_waivers.txt` пуст: все 16 номеров контрактов,
+на которые ссылается код, привязаны к тестам (`make spec-check`: 16 из 16).
