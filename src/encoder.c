@@ -239,7 +239,9 @@ void TIM2_IRQHandler(void) {
          * положительная ошибка <8 rpm давала инкремент 0 (залипание
          * до 7 rpm ниже цели), отрицательная — всегда ≥1 (арифм.
          * сдвиг к −∞) — асимметрия около нуля. В Q3 остаток ≤ 1/8 rpm. */
-        enc_speed_q3 += ((rpm << 3) - enc_speed_q3) >> ENC_FILTER_SHIFT;
+        /* `rpm * 8`, а не `rpm << 3`: сдвиг отрицательного значения — UB в C99,
+         * UBSan ловит его в hosted-прогоне (make sanitize) на реверсе. */
+        enc_speed_q3 += ((rpm * 8) - enc_speed_q3) >> ENC_FILTER_SHIFT;
         /* Публикация с округлением к ближайшему (симметрично для ±) */
         enc_speed_rpm = (enc_speed_q3 + ((enc_speed_q3 >= 0) ? 4 : -4)) / 8;
         prev_angle14 = angle;

@@ -191,6 +191,27 @@ cov:
 	    --merge-mode-functions=merge-use-line-min \
 	    --html-details $(COV_DIR)/index.html --txt $(COV_DIR)/summary.txt
 
+# --- Санитайзеры (ВНЕ make test) ---
+# ASan требует рантайм libasan, которого в WinLibs-MinGW нет; тогда цель
+# пересобирает hosted с UBSan в режиме ловушки (-fsanitize-undefined-trap-on-error):
+# рантайм не нужен, любое срабатывание — падение процесса и красный прогон.
+# Где libasan есть (раннер CI, Linux) — ASan добавляется автоматически.
+# Проверка поддержки — фактом (путь к libasan.a), а не версией компилятора.
+SAN_ASAN_LIB := $(shell $(HOSTED_GCC) -print-file-name=libasan.a 2>/dev/null)
+SAN_HAS_ASAN := $(shell [ -f "$(SAN_ASAN_LIB)" ] && echo 1 || echo 0)
+SAN_MODE := $(if $(filter 1,$(SAN_HAS_ASAN)),ASan+UBSan,только UBSan (ловушка: libasan нет))
+SAN_FLAGS = -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g
+ifeq ($(SAN_HAS_ASAN),1)
+SAN_FLAGS += -fsanitize=address
+else
+SAN_FLAGS += -fsanitize-undefined-trap-on-error
+endif
+
+sanitize:
+	@echo "sanitize: режим $(SAN_MODE), компилятор $(HOSTED_GCC)"
+	$(MAKE) -B test-hosted HOSTED_GCC="$(HOSTED_GCC) $(SAN_FLAGS)"
+	@echo "sanitize: OK — hosted-проверки прошли без срабатывания санитайзера"
+
 # ── HWT: проверки прошивки на цели через отладчик (DDTT) ──────────────────
 # Сценарии в tests/target/*.py останавливают цель в точке, читают состояние
 # по отладочной информации образа и дают вердикт PASS/FAIL/ERROR + отчёт
@@ -235,7 +256,7 @@ backup:
 backup-verify:
 	$(PYTHON) tools/hwt_backup.py --verify $(FILE)
 
-.PHONY: all clean flash test test-hosted test-qemu test-py py-test lint cov pwm_hs1_default_deny pwm_break_contract \
+.PHONY: all clean flash test test-hosted test-qemu test-py py-test lint cov sanitize pwm_hs1_default_deny pwm_break_contract \
         hwt-list hwt-preflight hwt-doctor hwt-run hwt-sim test-hwt backup backup-verify \
         flash-openocd flash-openocd-elf openocd-server debug flash-cubeprog \
         flash-openocd flash-openocd-elf openocd-server debug flash-cubeprog
