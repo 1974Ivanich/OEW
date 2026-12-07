@@ -33,3 +33,6 @@ waivers = "tests/target/waivers.json"
 # Инъекции (запись значений, принудительный возврат) по умолчанию запрещены:
 # инъекция в силовой схеме может привести к опасному поведению (DDTT §8).
 allow_injections = false
+# Register-writing scenarios require the power stage disconnected and both
+# explicit acknowledgements enabled in a local stand config.
+# no_hv_confirmed = true

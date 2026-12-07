@@ -50,7 +50,8 @@ try:  # запуск как модуля (`python -m tools.hwt`) и как ск�
     from . import hwt_elf, hwt_rsp, hwt_stm32g4  # type: ignore[import-not-found]
     from .hwt_target import (  # type: ignore[import-not-found]
         CaseMeta, CaseResult, Check, ScenarioError, Target, VERDICT_ERROR,
-        VERDICT_FAIL, VERDICT_PASS, VERDICT_WAIVED, Waiver, WaiverRegistry,
+        VERDICT_FAIL, VERDICT_NOT_EVALUATED, VERDICT_PASS, VERDICT_WAIVED,
+        Waiver, WaiverRegistry,
         declared_checks, exit_code_for, iter_cases, junit_xml, load_scenario,
         load_waivers, overall_verdict, run_case, waiver_summary,
     )
@@ -60,7 +61,8 @@ except ImportError:  # pragma: no cover - зависит от способа з�
     import hwt_stm32g4  # type: ignore[no-redef]
     from hwt_target import (  # type: ignore[no-redef]
         CaseMeta, CaseResult, Check, ScenarioError, Target, VERDICT_ERROR,
-        VERDICT_FAIL, VERDICT_PASS, VERDICT_WAIVED, Waiver, WaiverRegistry,
+        VERDICT_FAIL, VERDICT_NOT_EVALUATED, VERDICT_PASS, VERDICT_WAIVED,
+        Waiver, WaiverRegistry,
         declared_checks, exit_code_for, iter_cases, junit_xml, load_scenario,
         load_waivers, overall_verdict, run_case, waiver_summary,
     )
@@ -110,6 +112,7 @@ class Config:
     rsp_timeout: float = 5.0
     state: str = "reset-halt"
     allow_injections: bool = False
+    no_hv_confirmed: bool = False
     exclusive: bool = True
     device_id: Optional[int] = None
     flash_size_kb: Optional[int] = None
@@ -153,6 +156,7 @@ def load_config(path: Optional[str]) -> Config:
         cfg.exclusive = bool(server.get("exclusive", cfg.exclusive))
         cfg.state = str(run.get("state", cfg.state))
         cfg.allow_injections = bool(safety.get("allow_injections", False))
+        cfg.no_hv_confirmed = bool(safety.get("no_hv_confirmed", False))
         cfg.openocd = server.get("openocd")
         cfg.waivers = str(run.get("waivers", cfg.waivers))
         break
@@ -462,7 +466,9 @@ def run_scenarios(client: "hwt_rsp.RspClient", image: hwt_elf.ElfImage,
         target = Target(backend, loaded_meta, image=image,
                         allow_injections=cfg.allow_injections,
                         deadline=time.monotonic() + meta.timeout_s,
-                        log=caselog.append)
+                        log=caselog.append,
+                        no_hv_confirmed=cfg.no_hv_confirmed,
+                        artifact_dir=outdir)
         try:
             results.append(run_case(loaded_meta, func, target,
                                     waivers=waivers))
@@ -660,7 +666,8 @@ def write_reports(outdir: Path, meta: Dict[str, Any],
 def _print_results(results: Sequence[CaseResult], simulated: bool) -> None:
     for r in results:
         mark = {"PASS": "PASS", "FAIL": "FAIL", "ERROR": "ERROR",
-                "WAIVED": "WAIVED"}[r.verdict]
+                "WAIVED": "WAIVED",
+                VERDICT_NOT_EVALUATED: VERDICT_NOT_EVALUATED}[r.verdict]
         print(f"  [{mark}] {r.id} ({r.duration_s:.2f} c)")
         for c in r.checks:
             if c.ok:
@@ -802,6 +809,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "simulated": simulated, "stand": cfg.source, "state": cfg.state,
         "junit_name": "hwt-sim" if simulated else "hwt-target",
         "injections_allowed": cfg.allow_injections,
+        "no_hv_confirmed": cfg.no_hv_confirmed,
     }
 
     try:
@@ -986,7 +994,8 @@ def _run_simulated(args: argparse.Namespace, cfg: Config, image: hwt_elf.ElfImag
         backend = SimBackend(str(image.path), values=values,
                              hung_symbols=args.sim_hang)
         target = Target(backend, case_meta, allow_injections=False,
-                        image=image)
+                        image=image, no_hv_confirmed=cfg.no_hv_confirmed,
+                        artifact_dir=outdir)
         results.append(run_case(case_meta, _load_case_func(path, case_meta),
                                 target, waivers=registry.entries))
 

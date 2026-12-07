@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 VERDICT_PASS = "PASS"
 VERDICT_FAIL = "FAIL"
 VERDICT_ERROR = "ERROR"
+VERDICT_NOT_EVALUATED = "NOT_EVALUATED"
 # Снято записанным отказом (waiver): проверка не выполнена, но прогон не
 # валится — только явной записью в реестре, и это НЕ PASS (см. ниже).
 VERDICT_WAIVED = "WAIVED"
@@ -471,8 +472,8 @@ class CaseResult:
 
     @property
     def exit_code(self) -> int:
-        return {VERDICT_PASS: 0, VERDICT_WAIVED: 0, VERDICT_FAIL: 1,
-                VERDICT_ERROR: 2}[self.verdict]
+        return {VERDICT_PASS: 0, VERDICT_WAIVED: 0, VERDICT_NOT_EVALUATED: 0,
+                VERDICT_FAIL: 1, VERDICT_ERROR: 2}[self.verdict]
 
     def to_dict(self) -> Dict[str, Any]:
         d = {"id": self.id, "verdict": self.verdict,
@@ -552,15 +553,24 @@ class Target:
                  allow_injections: bool = False,
                  deadline: Optional[float] = None,
                  image: Any = None,
-                 log: Optional[Callable[[str], None]] = None):
+                 log: Optional[Callable[[str], None]] = None,
+                 no_hv_confirmed: bool = False,
+                 artifact_dir: Optional[pathlib.Path] = None):
         self.backend = backend
         self.meta = meta
         self.allow_injections = allow_injections
+        self.no_hv_confirmed = no_hv_confirmed
         self.deadline = deadline
         self.image = image  # hwt_elf.ElfImage: адреса символов берутся из него
+        self.artifact_dir = artifact_dir
         self.checks: List[Check] = []
         self.notes: List[str] = []
+        self._not_evaluated_reason: Optional[str] = None
         self._log = log or (lambda _msg: None)
+
+    @property
+    def is_simulated(self) -> bool:
+        return bool(self.backend.target_info().get("simulated", False))
 
     # договор с хостом ───────────────────────────────────────────────────
     def _left(self) -> float:
@@ -575,6 +585,10 @@ class Target:
     def note(self, text: str) -> None:
         self.notes.append(str(text))
         self._log(f"[{self.meta.id}] {text}")
+
+    def not_evaluated(self, reason: str) -> None:
+        self._not_evaluated_reason = str(reason)
+        self.note(f"NOT_EVALUATED: {reason}")
 
     # API цели ───────────────────────────────────────────────────────────
     def reach(self, symbol: str, occurrence: int = 1,
@@ -650,6 +664,24 @@ class Target:
             raise TargetError(f"{self.meta.id}: прочитано {len(raw)} байт "
                               f"вместо 4 по 0x{addr:08X}")
         return int.from_bytes(raw, "little")
+
+    def write_u32(self, addr: int, value: int) -> None:
+        """Записать 32-битный регистр; только для явно разрешённой no-HV инъекции."""
+        self._left()
+        if not self.no_hv_confirmed:
+            raise TargetError(
+                f"{self.meta.id}: запись регистра запрещена без "
+                "safety.no_hv_confirmed=true")
+        self._require_injection(f"запись регистра 0x{int(addr):08X}")
+        addr, value = int(addr), int(value)
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise TargetError(f"{self.meta.id}: значение записи вне uint32: {value}")
+        try:
+            self.backend.write_memory(addr, value.to_bytes(4, "little"))
+        except Exception as exc:
+            raise TargetError(f"{self.meta.id}: запись 0x{value:08X} в "
+                              f"0x{addr:08X} не удалась: {exc}") from exc
+        self._log(f"[{self.meta.id}] write 0x{addr:08X} = 0x{value:08X}")
 
     def read_u8(self, addr: int) -> int:
         """8-битное значение по абсолютному адресу.
@@ -794,7 +826,9 @@ def run_case(meta: CaseMeta, func: Callable[[Target], None], target: Target,
         result.error = f"{type(exc).__name__}: {exc}"
         result.verdict = VERDICT_ERROR
     else:
-        if not target.checks:
+        if target._not_evaluated_reason is not None:
+            result.verdict = VERDICT_NOT_EVALUATED
+        elif not target.checks:
             result.verdict = VERDICT_ERROR
             result.error = f"{meta.id}: сценарий не выполнил ни одной проверки"
         else:
@@ -828,16 +862,18 @@ def exit_code_for(results: Sequence[CaseResult]) -> int:
 
 
 def overall_verdict(results: Sequence[CaseResult]) -> str:
-    """Вердикт прогона словом: ERROR > FAIL > WAIVED > PASS.
+    """Вердикт прогона словом: ERROR > FAIL > NOT_EVALUATED > WAIVED > PASS.
 
-    Прогон с хотя бы одним WAIVED не может называться PASS: иначе снятая
-    отказом проверка исчезала бы из итоговой строки отчёта.
+    Прогон с пропущенным вычислением или снятой проверкой не может называться
+    PASS: иначе это ограничение исчезало бы из итоговой строки отчёта.
     """
     verdicts = {r.verdict for r in results}
     if VERDICT_ERROR in verdicts:
         return VERDICT_ERROR
     if VERDICT_FAIL in verdicts:
         return VERDICT_FAIL
+    if VERDICT_NOT_EVALUATED in verdicts:
+        return VERDICT_NOT_EVALUATED
     if VERDICT_WAIVED in verdicts:
         return VERDICT_WAIVED
     return VERDICT_PASS
@@ -848,7 +884,8 @@ def junit_xml(results: Sequence[CaseResult], name: str = "hwt") -> str:
     total = len(results)
     failures = sum(1 for r in results if r.verdict == VERDICT_FAIL)
     errors = sum(1 for r in results if r.verdict == VERDICT_ERROR)
-    waived = sum(1 for r in results if r.verdict == VERDICT_WAIVED)
+    waived = sum(1 for r in results
+                 if r.verdict in (VERDICT_WAIVED, VERDICT_NOT_EVALUATED))
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              f'<testsuite name="{_esc(name)}" tests="{total}" '
              f'failures="{failures}" errors="{errors}" '
@@ -872,6 +909,8 @@ def junit_xml(results: Sequence[CaseResult], name: str = "hwt") -> str:
                     if first is not None and first.waiver is not None
                     else "записанный отказ")
             lines.append(f'    <skipped message="{_esc(what)}"/>')
+        elif r.verdict == VERDICT_NOT_EVALUATED:
+            lines.append(f'    <skipped message="{_esc("; ".join(r.notes) or "NOT_EVALUATED")}"/>')
         for c in r.checks:
             state = "ok" if c.ok else ("WAIVED" if c.waiver is not None
                                        else "FAIL")

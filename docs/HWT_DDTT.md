@@ -119,6 +119,7 @@ python tools/hwt_backup.py --verify backup/flash_*.bin # сверка дампа
 | `HW_SAFETY_IDLE` | `tests/target/hw_safety_idle.py` | покой: `MOE` снят, `CEN`=0, `BIF/B2IF` не срабатывали, `BDTR` без запрещённых бит и с обязательными (`src/pwm.c`), `fault`/`fault_reason` пусты |
 | `HW_BKIN_CONFIG` | `tests/target/hw_bkin_config.py` | Проверка 3A: `AF1.BKINE`=1, `AF1.BKINP`=0, `BDTR` `BKE`+`BKF[19:16]` (production) либо monitor-only, `BIF/B2IF` не срабатывали — сверка с `src/pwm.c` `timer_break_configured()` |
 | `HW_ADC_PWM_CONFIG` | `tests/target/hw_adc_pwm_config.py` | G-IF.1–G-IF.6, только чтение: `RCC_CFGR`/`RCC_PLLCFGR` и `ADC12_CCR.CKMODE` (такт ADC), `SMP`=111 для IN1 (ADC1) и IN2/IN3/IN5 (ADC2), `ADC12_CCR.DUAL` = injected simultaneous, `JSQR` ADC1/ADC2 (JL, ранги, `JEXTSEL`=TIM1_TRGO, фронт), `TIM1` `MMS`/`RCR`/`CMS`, `TIM8 SMCR` Reset Mode от ITR0 (`src/adc.c`, `src/pwm.c`, `pinout.md` §3). Время выборки — `DERIVED`; латентность TRGO→выборка, положение окна, CNT в JEOS — `NOT_EVALUATED` |
+| `HW_CORDIC_TRACE` | `tests/target/hw_cordic_trace.py` | регистровые трассы CORDIC SinCos/Phase на остановленном ядре; только no-HV |
 | `HW_MOTOR_PAIRS` | `tests/target/hw_motor_params.py` | шаг 1 паспорта: `pole_pairs` (`src/foc.c:128`) = шильдик (6 полюсов = 3 пары), и зеркало `g_motor_params.pole_pairs` (`main.c:705`) не разошлось с FOC |
 | `HW_START_PATH_READY` | `tests/target/hw_motor_params.py` | шаг 4 паспорта, обе половины критерия: `g_motor_params.Tr_rotor_us` ≥ `FOC_SLIP_POLICY_MIN_TR_US` (`src/foc_slip_policy.h:8`) **и Tr измерен** — маска `measured_mask` (смещение 36) несёт `AT_VALID_TR` без `AT_VALID_TR_MANUAL` (`src/autotune.h`): число, введённое оператором через `mp=`, угол поля не задаёт (`FocSlipPolicy_TrUsable`), и `ENC_GetError() == 0` (байт `enc_error`, `src/encoder.c:50`) — иначе `Foc_Start()` идёт через V/f, и это пишется в отчёт явно; записью снимается только половина `Tr` (`VF_CAMPAIGN`, см. «Режим кампании»), половина энкодера — нет |
 | `HWT_IMAGE` | встроенная | CRC-32 секций Flash цели против ELF |
@@ -149,7 +150,15 @@ python tools/hwt_backup.py --verify backup/flash_*.bin # сверка дампа
 На этой прошивке такой оказалась `CLI_ProcessLine`; рабочие точки — `UART_ReadLine`
 (холостой цикл ожидания строки) и `hw_identity.py`.
 
-Сценарии **только читают**. Инъекции (запись регистра ядра) реализованы, но по
+Сценарии в основном только читают. `HW_CORDIC_TRACE` — исключение: он пишет
+регистры CORDIC при остановленном ядре в `UART_ReadLine`; запуск разрешён только
+с `safety.no_hv_confirmed = true` в описании стенда и явным разрешением инъекций
+(`safety.allow_injections = true` или `--allow-injections`). Без no-HV
+подтверждения сценарий завершается `ERROR`; в симуляции он даёт
+`NOT_EVALUATED: CORDIC is not emulated in sim`. Сравнить сохранённую трассу:
+`python tools/cordic_trace_compare.py build/hwt/<прогон>/cordic_trace.json`.
+
+Инъекции (запись регистра ядра) реализованы, но по
 умолчанию запрещены: нужно `safety.allow_injections = true` в описании стенда
 **и** `--allow-injections`. Инъекция в силовой схеме может вызвать опасное
 поведение оборудования (двигатель, 2× STEVAL-IPM20B) — включать только на
