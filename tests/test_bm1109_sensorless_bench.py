@@ -11,7 +11,7 @@ from tools import bm1109_sensorless_bench as sb
 pytestmark = pytest.mark.implementation
 
 # Перегенерация — только с записанной причиной и новым хешем в том же коммите.
-GOLDEN_SHA256 = "4fdd4f58c1900e754ce59cdee907a3adc0341f3b23a89510fa63bd778e7eebcd"
+GOLDEN_SHA256 = "fa67cd0c7be7022d6f76c2d18ab8a1b62d6112b398eac0db9e9f8e4a33940956"
 
 
 @pytest.fixture(scope="module")
@@ -26,6 +26,15 @@ def lib(tmp_path_factory) -> ctypes.CDLL:
 
 def test_golden_trace_hash_is_pinned():
     assert sb.sha256_file(sb.GOLDEN_TRACE) == GOLDEN_SHA256
+
+
+def test_reader_rejects_v1_trace_with_clear_error(tmp_path: Path):
+    old = tmp_path / "v1.bin"
+    data = bytearray(sb.GOLDEN_TRACE.read_bytes())
+    data[4:8] = (1).to_bytes(4, "little", signed=True)
+    old.write_bytes(data)
+    with pytest.raises(ValueError, match="формат v2 ожидает версию 2 и 18 колонок"):
+        sb.read_golden_trace(old)
 
 
 def test_generator_reproduces_trace_from_current_sources(tmp_path: Path):

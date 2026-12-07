@@ -1,7 +1,7 @@
 # FINDING — фантомная ЭДС при нулевом токе: мёртвая зона LPF производной в `observer.c`
 
 Источник: host-стенд sensorless, шаг 1 (`TZ_SENSORLESS_OBSERVER_BENCH_V0_8.md` §9), golden-трасса
-`tests/data/o0_golden_trace.bin` (sha256 `4fdd4f58…7eebcd`), сборка `src/observer.c` + `src/pll.c`.
+`tests/data/o0_golden_trace.bin` (sha256 `fa67cd0c…33940956`, v2), сборка `src/observer.c` + `src/pll.c`.
 
 ## Что установлено
 

@@ -44,11 +44,12 @@ CFLAGS = ("-std=c99", "-Wall", "-Wextra", "-Werror", "-O2", "-ffp-contract=off",
           f"-I{ROOT / 'src'}", f"-I{ROOT / 'tests' / 'mocks'}")
 
 TRACE_MAGIC = b"O0GT"
-TRACE_VERSION = 1
+TRACE_VERSION = 2
 INPUT_COLUMNS = ("valpha", "vbeta", "ia_ma", "ib_ma", "vdc_mv")
 OUTPUT_COLUMNS = ("emf_alpha", "emf_beta", "signal_valid", "emf_saturated",
                   "current_glitch", "emf_magnitude", "pll_theta", "pll_omega",
-                  "pll_integrator", "pll_valid", "pll_lost_cycles")
+                  "pll_integrator", "pll_valid", "pll_lost_cycles",
+                  "dia_f_ma", "dib_f_ma")
 COLUMNS = INPUT_COLUMNS + OUTPUT_COLUMNS
 
 
@@ -185,7 +186,8 @@ class O0Observer:
         out = (self.obs.emf_alpha, self.obs.emf_beta, self.obs.signal_valid,
                self.obs.emf_saturated, self.obs.current_glitch,
                lib.BEMF_GetMagnitude(obs), lib.PLL_GetTheta(pll), lib.PLL_GetSpeed(pll),
-               self.pll.integrator, lib.PLL_IsValid(pll), self.pll.lost_cycles)
+               self.pll.integrator, lib.PLL_IsValid(pll), self.pll.lost_cycles,
+               self.obs.dia_f_ma, self.obs.dib_f_ma)
         self.obs.Vdc_mV = vdc_mv  # foc.c шаг 13: Vdc обновляется в конце кадра
         return out
 
@@ -206,7 +208,8 @@ def read_golden_trace(path: Path = GOLDEN_TRACE) -> GoldenTrace:
         raise ValueError(f"{path}: не golden-трасса O0")
     version, frames, ncols, r, l, ts, vdc0, kp, ki = struct.unpack_from("<9i", data, 4)
     if version != TRACE_VERSION or ncols != len(COLUMNS):
-        raise ValueError(f"{path}: версия {version}, колонок {ncols}")
+        raise ValueError(f"{path}: формат v2 ожидает версию {TRACE_VERSION} и "
+                         f"{len(COLUMNS)} колонок; получено версия {version}, колонок {ncols}")
     offset, row = 40, struct.Struct(f"<{ncols}i")
     if len(data) != offset + frames * row.size:
         raise ValueError(f"{path}: длина не соответствует {frames} кадрам")

@@ -20,8 +20,8 @@
 #include <stdio.h>
 
 #define GT_FRAMES     10000
-#define GT_COLS       16
-#define GT_VERSION    1
+#define GT_COLS       18
+#define GT_VERSION    2
 #define GT_FS_HZ      5000.0
 #define GT_TS_US      200
 #define GT_R_MOHM     15000
@@ -143,7 +143,7 @@ int main(int argc, char **argv)
             obs.emf_alpha, obs.emf_beta, obs.signal_valid, obs.emf_saturated,
             obs.current_glitch, BEMF_GetMagnitude(&obs),
             PLL_GetTheta(&pll), PLL_GetSpeed(&pll), pll.integrator,
-            PLL_IsValid(&pll), pll.lost_cycles
+            PLL_IsValid(&pll), pll.lost_cycles, obs.dia_f_ma, obs.dib_f_ma
         };
         for (int c = 0; c < GT_COLS; ++c) put_i32(f, row[c]);
 
