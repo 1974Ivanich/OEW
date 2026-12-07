@@ -928,7 +928,7 @@ def _metric_theta(tr: Truth) -> float:
 TRACE_B_COLUMNS = (
     "t", "mode", "theta_e", "omega_e", "theta_hat", "omega_hat", "omega_f",
     "id_true", "iq_true", "id_ctrl", "iq_ctrl", "id_ref", "iq_ref",
-    "spd_integ", "spd_out", "e_theta_deg",
+    "spd_integ", "spd_out", "e_theta_deg", "omega_ctrl", "omega_pi_feedback",
 )
 
 
@@ -989,12 +989,14 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                    ctrl_params: PmsmParams | None = None,
                    transition: str = "v012", record_trace: bool = False,
                    omega_m0: float | None = None) -> dict[str, Any]:
-    """P0.5-B v0.12: SL FOC uses θ̂ and filtered ω̂; the TZ §7 residual gate is
-    omitted because residuals are not comparable across candidates."""
+    """P0.5-B: the TZ residual gate is omitted because residuals are not comparable.
+    v0.13 routes raw ω̂ to gates/SL FOC and keeps filtered speed-PI feedback."""
     if start not in ("if", "enc"):
         raise ValueError("start must be 'if' or 'enc'")
-    if transition not in ("v011", "v012"):
-        raise ValueError("transition must be 'v011' or 'v012'")
+    if transition not in ("v011", "v012", "v013"):
+        raise ValueError("transition must be 'v011', 'v012', or 'v013'")
+    raw_omega_routing = transition in ("v011", "v013")
+    v012_handoff = transition in ("v012", "v013")
     drive = plant.drive
     rng = make_rng(seed)
     ctrl = DqCurrentController(ctrl_params or plant.params, drive.ts)
@@ -1053,12 +1055,12 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
             omega_ctrl_old = tr.omega_e
         else:
             theta_ctrl_old = out.theta_e
-            omega_ctrl_old = out.omega_e if transition == "v011" else omega_f
+            omega_ctrl_old = out.omega_e if raw_omega_routing else omega_f
 
         switched_now = False
         if mode == "if":
             theta_ctrl, omega_ctrl = theta_if, omega_if
-            gate_omega = out.omega_e if transition == "v011" else omega_f
+            gate_omega = out.omega_e if raw_omega_routing else omega_f
             if (omega_if >= 0.75 * 132.0
                     and abs(gate_omega - omega_if) < 0.1 * omega_if):
                 gate_count += 1
@@ -1069,7 +1071,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                 switched_now = True
         elif mode == "enc":
             theta_ctrl, omega_ctrl = theta_true, tr.omega_e
-            gate_omega = out.omega_e if transition == "v011" else omega_f
+            gate_omega = out.omega_e if raw_omega_routing else omega_f
             if (tr.t >= 0.1
                     and abs(wrap_pi(theta_true - out.theta_e)) < math.radians(10.0)
                     and abs(gate_omega - tr.omega_e) < 0.05 * abs(tr.omega_e) + 5.0):
@@ -1108,7 +1110,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
 
         if mode == "sl" and not switched_now:
             if start == "if":
-                fallback_speed = out.omega_e if transition == "v011" else omega_f
+                fallback_speed = out.omega_e if raw_omega_routing else omega_f
                 if fallback_speed < 0.6 * 132.0:
                     fallback_count += 1
                 else:
@@ -1124,7 +1126,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                     theta_ctrl, omega_ctrl = theta_if, omega_if
                 else:
                     theta_ctrl = out.theta_e
-                    omega_ctrl = out.omega_e if transition == "v011" else omega_f
+                    omega_ctrl = out.omega_e if raw_omega_routing else omega_f
             else:
                 if abs(wrap_pi(theta_true - out.theta_e)) > math.radians(30.0):
                     fallback_count += 1
@@ -1137,21 +1139,22 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                     theta_ctrl, omega_ctrl = theta_true, tr.omega_e
                 else:
                     theta_ctrl = out.theta_e
-                    omega_ctrl = out.omega_e if transition == "v011" else omega_f
+                    omega_ctrl = out.omega_e if raw_omega_routing else omega_f
         elif mode == "sl":
             theta_ctrl = out.theta_e
-            omega_ctrl = out.omega_e if transition == "v011" else omega_f
+            omega_ctrl = out.omega_e if raw_omega_routing else omega_f
         elif mode == "enc":
             theta_ctrl, omega_ctrl = theta_true, tr.omega_e
         else:
             theta_ctrl, omega_ctrl = theta_if, omega_if
 
-        if transition == "v012" and mode != mode_before:
+        if v012_handoff and mode != mode_before:
             _preserve_current_controller_output(
                 ctrl, i_ab, theta_ctrl_old, omega_ctrl_old, theta_ctrl, omega_ctrl)
 
         id_ref = 0.0
         spd_out = math.nan
+        omega_pi_feedback = math.nan
         if mode == "if":
             ref_dq = (0.0, 5.0)
         elif start == "if" and speed_pi is not None:
@@ -1160,14 +1163,15 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                 elapsed = max(0.0, tr.t - first_switch_t)
                 reference = omega_if_at_switch / plant.params.p + (
                     target - omega_if_at_switch / plant.params.p) * min(1.0, elapsed / 0.5)
-                iq = speed_pi.update_speed(omega_ctrl / plant.params.p, reference)
+                omega_pi_feedback = omega_ctrl / plant.params.p
+                iq = speed_pi.update_speed(omega_pi_feedback, reference)
             else:
                 target = speed_target(tr.t) if callable(speed_target) else speed_target
                 elapsed = max(0.0, tr.t - speed_switch_t)
                 reference = speed_reference_start + (
                     target - speed_reference_start) * min(1.0, elapsed / 0.5)
-                omega_feedback = omega_f / plant.params.p
-                iq = speed_pi.update_speed(omega_feedback, reference)
+                omega_pi_feedback = omega_f / plant.params.p
+                iq = speed_pi.update_speed(omega_pi_feedback, reference)
                 id_ref = id0_switch * max(0.0, 1.0 - elapsed / 0.05)
             spd_out = iq
             ref_dq = (id_ref, iq)
@@ -1190,6 +1194,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
             tr.i_d, tr.i_q, i_dq[0], i_dq[1], ref_dq[0], ref_dq[1],
             speed_pi.integ if speed_pi is not None else math.nan, spd_out,
             math.degrees(wrap_pi(theta_true - out.theta_e)),
+            omega_ctrl, omega_pi_feedback,
         ]
         if trace_rows is not None:
             trace_rows.append(trace_row)
@@ -1673,15 +1678,16 @@ def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, flo
     return cases
 
 
-def plan_b(seeds: int) -> list[tuple[str, tuple[float, float], int, str]]:
+def plan_b(seeds: int, seed_start: int = 1
+           ) -> list[tuple[str, tuple[float, float], int, str]]:
     """P0.5-B: declared scenarios × five cells × model b × seeds × candidates."""
-    if seeds < 1:
-        raise ValueError("seeds must be >= 1")
+    if seeds < 1 or seed_start < 1:
+        raise ValueError("seeds and seed_start must be >= 1")
     candidates = RANKED + ("O0-R", "O2-J")
     return [(scenario, mismatch, seed, candidate)
             for scenario in scenarios_b()
             for mismatch in P0_5_B_MISMATCH_GRID
-            for seed in range(1, seeds + 1)
+            for seed in range(seed_start, seed_start + seeds)
             for candidate in candidates]
 
 
@@ -2080,15 +2086,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                    help="принять чужие записи даже при несовпадении plan_hash (осознанно)")
     bb = sub.add_parser("bench-b", help="прогон плана P0.5-B")
     bb.add_argument("--seeds", type=int, default=5)
+    bb.add_argument("--seed-start", type=int, default=1)
     bb.add_argument("--workers", type=int, default=1)
-    bb.add_argument("--transition", choices=("v011", "v012"), default="v012")
+    bb.add_argument("--transition", choices=("v011", "v012", "v013"), default="v012")
     bb.add_argument("--out", type=Path, required=True)
     tb = sub.add_parser("trace-b", help="сохранить полную трассу P0.5-B")
     tb.add_argument("--scenario", required=True)
     tb.add_argument("--cell", required=True, help="ячейка R1.0|psi1.0")
     tb.add_argument("--seed", type=int, required=True)
     tb.add_argument("--candidates", required=True)
-    tb.add_argument("--transition", choices=("v011", "v012"), default="v012")
+    tb.add_argument("--transition", choices=("v011", "v012", "v013"), default="v012")
     tb.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
 
@@ -2120,10 +2127,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.cmd == "bench-b":
-        if args.seeds < 1 or args.workers < 1:
-            print("seeds and workers must be >= 1", file=sys.stderr)
+        if args.seeds < 1 or args.seed_start < 1 or args.workers < 1:
+            print("seeds, seed-start, and workers must be >= 1", file=sys.stderr)
             return 2
-        cases = plan_b(args.seeds)
+        cases = plan_b(args.seeds, args.seed_start)
         with tempfile.TemporaryDirectory() as tmp:
             lib_path = build_o0_library(Path(tmp))
             results = run_plan_b(cases, lib_path, args.workers, args.transition)
@@ -2132,6 +2139,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "version": "P0.5-B",
             "transition": args.transition,
             "seeds": args.seeds,
+            "seed_start": args.seed_start,
             "plan_count": len(cases),
             "results": results,
             "summary": summary,

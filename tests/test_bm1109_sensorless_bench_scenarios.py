@@ -58,6 +58,13 @@ def test_plan_b_contains_declared_scenarios_cells_and_candidates():
     assert all(case[2] == 1 for case in cases)
 
 
+@pytest.mark.implementation
+def test_plan_b_supports_seed_start():
+    cases = sb.plan_b(5, seed_start=6)
+    assert len(cases) == 6 * 5 * 5 * 7
+    assert {case[2] for case in cases} == set(range(6, 11))
+
+
 @pytest.mark.physics
 def test_dyno_profile_drives_true_speed():
     sc = sb.scenarios()["S3"]

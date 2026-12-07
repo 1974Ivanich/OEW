@@ -20,7 +20,7 @@ class _FrozenObserver:
 
 
 def _run_sensorless_test_case(name, start, observer_type=_OracleObserver,
-                              record_trace=False):
+                              record_trace=False, transition="v012"):
     scenario = sb.scenarios_b()[name]
     params, drive = sb.PmsmParams(), sb.DriveConfig()
     omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
@@ -32,7 +32,7 @@ def _run_sensorless_test_case(name, start, observer_type=_OracleObserver,
         plant, sb.MeasurementModel.mismatched(), 1, observer,
         int(round(scenario.duration / drive.ts)), start,
         iq_ref=scenario.iq, scenario=scenario, record_trace=record_trace,
-        omega_m0=omega_m0)
+        transition=transition, omega_m0=omega_m0)
     return result, plant
 
 
@@ -44,6 +44,15 @@ def test_sensorless_oracle_switches_on_s4_b():
     assert result["n_fallbacks"] == 0
     assert result["rms_e_theta_deg"] < 0.5
     assert "voltage_clamp_fraction" in result
+
+
+@pytest.mark.implementation
+def test_sensorless_oracle_v013_switches_on_s4_b():
+    result, _ = _run_sensorless_test_case("S4-B", "enc", transition="v013")
+    assert result["switched"]
+    assert 0.1 <= result["t_switch"] <= 0.12
+    assert result["n_fallbacks"] == 0
+    assert result["rms_e_theta_deg"] < 0.5
 
 
 @pytest.mark.implementation
@@ -59,6 +68,39 @@ def test_sensorless_oracle_s1_switches_and_reaches_speed_reference():
     target = 0.5 * sb.N_MAX
     assert sum(omega_m) / len(omega_m) == pytest.approx(target, rel=0.05)
     assert max(omega_m) - min(omega_m) < 0.05 * target
+
+
+@pytest.mark.implementation
+def test_sensorless_oracle_v013_s1_switches_and_reaches_speed_reference():
+    result, _ = _run_sensorless_test_case(
+        "S1", "if", record_trace=True, transition="v013")
+    assert result["switched"]
+    assert result["omega_if_at_switch"] >= 99.0
+    assert result["n_fallbacks"] == 0
+    trace = result["trace_b"]
+    window_start = trace["t"][-1] - 0.3
+    omega_m = [trace["omega_e"][i] / sb.PmsmParams().p
+               for i, time_s in enumerate(trace["t"]) if time_s >= window_start]
+    target = 0.5 * sb.N_MAX
+    assert sum(omega_m) / len(omega_m) == pytest.approx(target, rel=0.05)
+    assert max(omega_m) - min(omega_m) < 0.05 * target
+
+
+@pytest.mark.implementation
+def test_v013_sl_uses_raw_omega_hat_and_filtered_speed_pi_feedback():
+    result, _ = _run_sensorless_test_case(
+        "S1", "if", record_trace=True, transition="v013")
+    trace = result["trace_b"]
+    sl_indices = [i for i, mode in enumerate(trace["mode"])
+                  if mode == "sl" and math.isfinite(trace["omega_pi_feedback"][i])]
+    assert sl_indices
+    assert all(trace["omega_ctrl"][i] == pytest.approx(
+        trace["omega_hat"][i], abs=1e-12) for i in sl_indices)
+    p = sb.PmsmParams().p
+    assert all(trace["omega_pi_feedback"][i] == pytest.approx(
+        trace["omega_f"][i] / p, abs=1e-12) for i in sl_indices)
+    assert any(abs(trace["omega_hat"][i] - trace["omega_f"][i]) > 1e-6
+               for i in sl_indices)
 
 
 @pytest.mark.implementation
