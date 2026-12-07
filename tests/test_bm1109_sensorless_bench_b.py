@@ -77,6 +77,7 @@ def test_sensorless_oracle_v013_s1_switches_and_reaches_speed_reference():
     assert result["switched"]
     assert result["omega_if_at_switch"] >= 99.0
     assert result["n_fallbacks"] == 0
+    assert result["i_ref_ab_step_at_switch_a"] < 0.5
     trace = result["trace_b"]
     window_start = trace["t"][-1] - 0.3
     omega_m = [trace["omega_e"][i] / sb.PmsmParams().p
@@ -84,6 +85,13 @@ def test_sensorless_oracle_v013_s1_switches_and_reaches_speed_reference():
     target = 0.5 * sb.N_MAX
     assert sum(omega_m) / len(omega_m) == pytest.approx(target, rel=0.05)
     assert max(omega_m) - min(omega_m) < 0.05 * target
+
+
+@pytest.mark.implementation
+def test_sensorless_oracle_v011_s1_reference_step_is_large():
+    result, _ = _run_sensorless_test_case("S1", "if", transition="v011")
+    assert result["switched"]
+    assert result["i_ref_ab_step_at_switch_a"] > 1.0
 
 
 @pytest.mark.implementation

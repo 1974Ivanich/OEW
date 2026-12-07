@@ -990,7 +990,8 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                    transition: str = "v012", record_trace: bool = False,
                    omega_m0: float | None = None) -> dict[str, Any]:
     """P0.5-B: the TZ residual gate is omitted because residuals are not comparable.
-    v0.13 routes raw ω̂ to gates/SL FOC and keeps filtered speed-PI feedback."""
+    v0.13 routes raw ω̂ to gates/SL FOC and keeps filtered speed-PI feedback.
+    `iq_step_at_switch_a` is 0 by construction for IF→SL in v0.12/v0.13."""
     if start not in ("if", "enc"):
         raise ValueError("start must be 'if' or 'enc'")
     if transition not in ("v011", "v012", "v013"):
@@ -1014,9 +1015,11 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
     speed_reference_start = math.nan
     id0_switch = 0.0
     iq_step_at_switch = math.nan
+    i_ref_ab_step_at_switch = math.nan
     switch_iq0 = math.nan
     switch_i_true_d = switch_i_true_q = math.nan
     first_switch_k: int | None = None
+    last_ref_ab: tuple[float, float] | None = None
     omega_if = 0.0
     theta_if = wrap_2pi(plant.theta0)
     commanded_omega_m0 = omega_m0
@@ -1180,6 +1183,10 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
 
         if switched_now and first_switch:
             iq_step_at_switch = abs(ref_dq[1] - switch_iq0)
+            if last_ref_ab is not None:
+                ref_ab = inv_park(*ref_dq, theta_ctrl)
+                i_ref_ab_step_at_switch = math.hypot(
+                    ref_ab[0] - last_ref_ab[0], ref_ab[1] - last_ref_ab[1])
         i_dq, clamp_arr[k] = _controller_frame(
             plant, ctrl, log, i_ab, theta_ctrl, omega_ctrl, ref_dq)
         t_arr[k] = tr.t
@@ -1208,6 +1215,8 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                     del snapshot_history[0]
         elif k <= first_switch_k + 25:
             switch_snapshot.append(trace_row)
+
+        last_ref_ab = inv_park(*ref_dq, theta_ctrl)
 
         if start == "if" and mode == "if":
             theta_if = wrap_2pi(theta_if + omega_if * drive.ts)
@@ -1273,6 +1282,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         "final_omega_m": final_omega_m,
         "final_mode": mode,
         "iq_step_at_switch_a": iq_step_at_switch,
+        "i_ref_ab_step_at_switch_a": i_ref_ab_step_at_switch,
         "sigma_omega_hat": sigma_omega_hat,
         "sigma_omega_f": sigma_omega_f,
         "omega_m_p2p_last_0_3s": omega_m_p2p,
@@ -2005,6 +2015,9 @@ def summarize_plan_b(results: dict, cases) -> dict:
                         if scenario == "S1" and math.isfinite(result["t_switch"])]
             iq_steps = [result["iq_step_at_switch_a"] for _, result in selected
                         if math.isfinite(result["iq_step_at_switch_a"])]
+            i_ref_ab_steps = [result["i_ref_ab_step_at_switch_a"]
+                              for _, result in selected
+                              if math.isfinite(result["i_ref_ab_step_at_switch_a"])]
             sigma_hat = [result["sigma_omega_hat"] for _, result in selected
                          if math.isfinite(result["sigma_omega_hat"])]
             sigma_f = [result["sigma_omega_f"] for _, result in selected
@@ -2026,6 +2039,8 @@ def summarize_plan_b(results: dict, cases) -> dict:
                 if switches else math.nan,
                 "median_iq_step_at_switch_a": float(np.median(iq_steps))
                 if iq_steps else math.nan,
+                "median_i_ref_ab_step_at_switch_a": float(np.median(i_ref_ab_steps))
+                if i_ref_ab_steps else math.nan,
                 "median_sigma_omega_hat": float(np.median(sigma_hat))
                 if sigma_hat else math.nan,
                 "median_sigma_omega_f": float(np.median(sigma_f))
@@ -2149,6 +2164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        allow_nan=True) + "\n", encoding="utf-8")
         print("candidate scenario successes/total median_rms_deg worst_cell "
               "worst_cell_median_rms_deg median_t_switch_s median_iq_step_at_switch_a "
+              "median_i_ref_ab_step_at_switch_a "
               "median_sigma_omega_hat median_sigma_omega_f median_n_fallbacks "
               "median_omega_m_p2p_last_0_3s median_i_dq_true_excursion_10ms_a")
         for candidate in RANKED + ("O0-R", "O2-J"):
@@ -2162,6 +2178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"{row['median_rms_e_theta_deg']:.6f} {worst:16s} "
                       f"{row['worst_cell_median_rms_e_theta_deg']:.6f} {switch} "
                       f"{row['median_iq_step_at_switch_a']:.6f} "
+                      f"{row['median_i_ref_ab_step_at_switch_a']:.6f} "
                       f"{row['median_sigma_omega_hat']:.6f} "
                       f"{row['median_sigma_omega_f']:.6f} "
                       f"{row['median_n_fallbacks']:.6f} "
@@ -2196,7 +2213,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
         obs_params = params.scaled(r=mismatch[0], psi=mismatch[1])
         args.out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             lib = load_o0_library(build_o0_library(Path(tmp)))
             for candidate in candidates:
                 plant = PmsmPlant(
