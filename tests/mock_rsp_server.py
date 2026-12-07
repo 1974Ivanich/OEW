@@ -268,6 +268,7 @@ def static_motor_param_fields() -> Dict[str, int]:
             "g_motor_params.measured_mask": hwt_stm32g4.AT_VALID_TR,
             # Параметры АД не загружены: Rr/Lm = 0, поэтому Lσ = Ls (§5.6 ТЗ).
             "g_motor_params.Ls_uH": 0,
+            "g_motor_params.Rs_mOhm": 0,
             "g_motor_params.Rr_mOhm": 0,
             "g_motor_params.Lm_uH": 0}
 

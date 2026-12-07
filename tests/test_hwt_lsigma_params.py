@@ -141,6 +141,7 @@ def test_sim_and_mock_declare_the_same_not_applied_state():
     fields = (fixture["field"], static_motor_param_fields)
     for source in fields:
         assert source["g_motor_params.Ls_uH"] == 0
+        assert source["g_motor_params.Rs_mOhm"] == 0
         assert source["g_motor_params.Rr_mOhm"] == 0
         assert source["g_motor_params.Lm_uH"] == 0
 

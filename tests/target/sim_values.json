@@ -38,6 +38,7 @@
     "g_motor_params.Tr_rotor_us": 1000,
     "g_motor_params.measured_mask": 16,
     "g_motor_params.Ls_uH": 0,
+    "g_motor_params.Rs_mOhm": 0,
     "g_motor_params.Rr_mOhm": 0,
     "g_motor_params.Lm_uH": 0
   },

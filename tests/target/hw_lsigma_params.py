@@ -83,6 +83,7 @@ def hw_lsigma_params(t):
     applied_ls = t.word_at_symbol(APPLIED_LS)
     applied_rs = t.word_at_symbol(APPLIED_RS)
     mirror_ls = t.word_at_symbol(MOTOR_PARAMS, AT_MOTOR_PARAM_OFFSETS["Ls_uH"])
+    mirror_rs = t.word_at_symbol(MOTOR_PARAMS, AT_MOTOR_PARAM_OFFSETS["Rs_mOhm"])
     rr = t.word_at_symbol(MOTOR_PARAMS, AT_MOTOR_PARAM_OFFSETS["Rr_mOhm"])
     lm = t.word_at_symbol(MOTOR_PARAMS, AT_MOTOR_PARAM_OFFSETS["Lm_uH"])
     tr_us = t.word_at_symbol(MOTOR_PARAMS,
@@ -118,6 +119,18 @@ def hw_lsigma_params(t):
         t.note("g_motor_params.Ls_uH = 0: параметры двигателя не загружались "
                "(ни mp=, ни mpapply, ни автопани) — применён дефолт "
                f"FOC_DEFAULT_L_UH = {DEFAULT_LS_UH} мкГн")
+
+    if mirror_rs:
+        t.check("зеркало g_motor_params.Rs_mOhm совпадает с применённой Rs",
+                mirror_rs, applied_rs,
+                detail="Rs — вторая половина пары, из которой FOC_SetMotorParams "
+                       "считает Kp/Ki (src/foc.c:511) и вход observer "
+                       "(src/foc.c:530); расхождение зеркала и FOC = "
+                       "телеметрия показывает не то сопротивление, которым "
+                       "считается регулятор")
+    else:
+        t.note("g_motor_params.Rs_mOhm = 0: Rs тоже не загружалась — "
+               "применён дефолт FOC_DEFAULT_R_MOHM")
 
     tr_manual = bool(mask & AT_VALID_TR_MANUAL)
     tr_measured = bool(mask & AT_VALID_TR) and not tr_manual
