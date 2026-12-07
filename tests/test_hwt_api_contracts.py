@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIR = ROOT / "tests" / "target"
 
 # Сценарию разрешено: API цели и таблица адресов регистров.
-ALLOWED_IMPORTS = {"hwt_target", "hwt_stm32g4", "__future__"}
+ALLOWED_IMPORTS = {"hwt_target", "hwt_stm32g4", "__future__",
+                   "json", "math", "pathlib"}
 # Транспорт и раннер — нет: сценарий, знающий про OpenOCD/RSP/ELF, начинает
 # зависеть от способа доставки, а не от цели (DDTT-6.1-3).
 FORBIDDEN_IMPORTS = {"hwt_rsp", "hwt_elf", "hwt_gdbside", "hwt_sim", "hwt",

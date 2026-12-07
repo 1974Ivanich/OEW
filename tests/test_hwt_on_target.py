@@ -52,18 +52,20 @@ def write_stand(tmp_path: Path, **probe) -> Path:
     return cfg
 
 
-def test_full_pipeline_passes_and_records_recovery(tmp_path: Path) -> None:
+def test_full_pipeline_keeps_other_cases_pass_and_reports_cordic_gate(
+        tmp_path: Path) -> None:
     # DDTT-6.4-8: возврат цели в работу попадает в отчёт
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         res = run_hwt("--config", str(write_stand(tmp_path)), "run",
                       "--connect", f"127.0.0.1:{srv.port}", "--out", str(out))
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.returncode == 2, res.stdout + res.stderr
     report = latest_result(out)
-    assert report["verdict"] == "PASS"
+    assert report["verdict"] == "ERROR"
     ids = {c["id"]: c["verdict"] for c in report["cases"]}
     assert ids.get("HWT_IMAGE") == "PASS"
     assert ids.get("HWT_TARGET_IDENTITY") == "PASS"
+    assert ids.get("HW_CORDIC_TRACE") == "ERROR"
     assert ids.get("HW_ALIVE") == "PASS"
     assert ids.get("HW_LOOP_PROGRESS") == "PASS"
     assert ids.get("HW_SAFETY_IDLE") == "PASS"
@@ -101,16 +103,21 @@ def test_wrong_device_is_denied_by_policy(tmp_path: Path) -> None:
     assert "HW_ALIVE" not in ids
 
 
-def test_wrong_device_with_warn_policy_continues(tmp_path: Path) -> None:
+def test_wrong_device_with_warn_policy_continues_with_cordic_gate_error(
+        tmp_path: Path) -> None:
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE), device_id=0x999)) as srv:
         res = run_hwt("--config", str(write_stand(tmp_path, device_id=0x469,
                                                   policy="warn")),
                       "run", "--connect", f"127.0.0.1:{srv.port}",
                       "--out", str(out))
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.returncode == 2, res.stdout + res.stderr
     report = latest_result(out)
-    assert "HW_ALIVE" in {c["id"] for c in report["cases"]}
+    assert report["verdict"] == "ERROR"
+    ids = {c["id"]: c["verdict"] for c in report["cases"]}
+    assert ids["HWT_TARGET_IDENTITY"] == "PASS"
+    assert ids["HW_CORDIC_TRACE"] == "ERROR"
+    assert "HW_ALIVE" in ids
 
 
 def test_unreachable_checkpoint_is_error_not_pass(tmp_path: Path) -> None:

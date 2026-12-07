@@ -56,18 +56,23 @@ def test_preflight_fails_on_missing_contract(tmp_path: Path) -> None:
     assert "контракт не выполнен" in res.stdout
 
 
-def test_simulated_run_passes_and_is_marked(tmp_path: Path) -> None:
+def test_simulated_run_marks_unemulated_cordic_not_evaluated(tmp_path: Path) -> None:
     out = tmp_path / "hwt"
     res = run_hwt("run", "--sim", "--out", str(out))
     assert res.returncode == 0, res.stdout + res.stderr
     assert "СИМУЛЯЦИЯ" in res.stdout
     report = latest_report(out)
     assert report["simulated"] is True
-    assert report["verdict"] == "PASS"
+    assert report["verdict"] == "NOT_EVALUATED"
     assert report["image_crc32"]
     assert {c["section"] for c in report["image_sections"]} >= {".text"}
-    ids = [c["id"] for c in report["cases"]]
+    cases = {c["id"]: c for c in report["cases"]}
+    ids = list(cases)
     assert "HWT_IMAGE" in ids and "HW_SAFETY_IDLE" in ids
+    cordic = cases["HW_CORDIC_TRACE"]
+    assert cordic["verdict"] == "NOT_EVALUATED"
+    assert any("CORDIC is not emulated in sim" in note
+               for note in cordic["notes"])
 
 
 def test_simulated_corrupt_image_is_fail_not_pass(tmp_path: Path) -> None:
