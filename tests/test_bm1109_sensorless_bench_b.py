@@ -206,14 +206,19 @@ def test_v012_speed_pi_uses_declared_8_hz_crossover():
 
 
 @pytest.mark.implementation
-def test_current_controller_integrators_rotate_without_alpha_beta_step():
+def test_current_controller_ff_and_integrators_rotate_without_alpha_beta_step():
     ctrl = sb.DqCurrentController(sb.PmsmParams(), sb.DriveConfig().ts)
     ctrl.int_d, ctrl.int_q = 3.25, -7.5
     theta_old, theta_new = 1.23, -0.47
-    before = sb.inv_park(ctrl.int_d, ctrl.int_q, theta_old)
-    sb._rotate_current_controller_integrators(ctrl, theta_old, theta_new)
-    after = sb.inv_park(ctrl.int_d, ctrl.int_q, theta_new)
-    assert after == pytest.approx(before, abs=1e-12)
+    omega_old, omega_new = 101.0, 83.0
+    i_ab = (2.5, -1.75)
+    ff_old = ctrl.feedforward(sb.park(*i_ab, theta_old), omega_old)
+    before = sb.inv_park(ctrl.int_d + ff_old[0], ctrl.int_q + ff_old[1], theta_old)
+    sb._preserve_current_controller_output(
+        ctrl, i_ab, theta_old, omega_old, theta_new, omega_new)
+    ff_new = ctrl.feedforward(sb.park(*i_ab, theta_new), omega_new)
+    after = sb.inv_park(ctrl.int_d + ff_new[0], ctrl.int_q + ff_new[1], theta_new)
+    assert after == pytest.approx(before, abs=1e-9)
 
 
 @pytest.mark.implementation
@@ -230,3 +235,10 @@ def test_v012_oracle_s1_handoff_is_bumpless_and_ramps_id_reference():
     idx_55ms = min(range(len(trace["t"])),
                    key=lambda i: abs(trace["t"][i] - (result["t_switch"] + 0.055)))
     assert trace["id_ref"][idx_55ms] == 0.0
+    k_sw = next(i for i, mode in enumerate(trace["mode"]) if mode == "sl")
+    last = min(len(trace["t"]), k_sw + round(0.010 / sb.DriveConfig().ts) + 1)
+    id0_true, iq0_true = trace["id_true"][k_sw], trace["iq_true"][k_sw]
+    excursion = max(math.hypot(trace["id_true"][i] - id0_true,
+                               trace["iq_true"][i] - iq0_true)
+                    for i in range(k_sw, last))
+    assert result["i_dq_true_excursion_10ms_a"] == pytest.approx(excursion)

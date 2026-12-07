@@ -844,13 +844,20 @@ class DqCurrentController:
         self.kp_q, self.ki_q = params.Lq * omega_cc, params.R * omega_cc
         self.int_d = self.int_q = 0.0
 
+    def feedforward(self, i_dq: tuple[float, float],
+                    omega_e: float) -> tuple[float, float]:
+        i_d, i_q = i_dq
+        return (-omega_e * self.p.Lq * i_q,
+                omega_e * (self.p.Ld * i_d + self.p.psi_f))
+
     def update(self, i_dq: tuple[float, float], ref_dq: tuple[float, float],
                omega_e: float) -> tuple[float, float]:
         ed, eq = ref_dq[0] - i_dq[0], ref_dq[1] - i_dq[1]
         self.int_d += self.ki_d * ed * self.ts
         self.int_q += self.ki_q * eq * self.ts
-        vd = self.kp_d * ed + self.int_d - omega_e * self.p.Lq * i_dq[1]
-        vq = self.kp_q * eq + self.int_q + omega_e * (self.p.Ld * i_dq[0] + self.p.psi_f)
+        ff_d, ff_q = self.feedforward(i_dq, omega_e)
+        vd = self.kp_d * ed + self.int_d + ff_d
+        vq = self.kp_q * eq + self.int_q + ff_q
         return vd, vq
 
 
@@ -935,14 +942,17 @@ class SpeedFilter:
         return self.value
 
 
-def _rotate_current_controller_integrators(
-        ctrl: DqCurrentController, theta_old: float, theta_new: float) -> None:
+def _preserve_current_controller_output(
+        ctrl: DqCurrentController, i_ab: tuple[float, float],
+        theta_old: float, omega_old: float,
+        theta_new: float, omega_new: float) -> None:
+    ff_old = ctrl.feedforward(park(*i_ab, theta_old), omega_old)
+    ff_new = ctrl.feedforward(park(*i_ab, theta_new), omega_new)
+    u_d, u_q = ctrl.int_d + ff_old[0], ctrl.int_q + ff_old[1]
     angle = theta_old - theta_new
     c, s = math.cos(angle), math.sin(angle)
-    ctrl.int_d, ctrl.int_q = (
-        c * ctrl.int_d - s * ctrl.int_q,
-        s * ctrl.int_d + c * ctrl.int_q,
-    )
+    ctrl.int_d = c * u_d - s * u_q - ff_new[0]
+    ctrl.int_q = s * u_d + c * u_q - ff_new[1]
 
 
 def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
@@ -1003,6 +1013,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
     id0_switch = 0.0
     iq_step_at_switch = math.nan
     switch_iq0 = math.nan
+    switch_i_true_d = switch_i_true_q = math.nan
     first_switch_k: int | None = None
     omega_if = 0.0
     theta_if = wrap_2pi(plant.theta0)
@@ -1017,6 +1028,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
     theta_hat_arr, omega_hat_arr = np.empty(frames), np.empty(frames)
     omega_f_arr = np.empty(frames)
     omega_m_arr = np.empty(frames)
+    id_true_arr = np.empty(frames)
     iq_true_arr, iq_ctrl_arr = np.empty(frames), np.empty(frames)
     clamp_arr = np.zeros(frames, dtype=bool)
     fallback_t: list[float] = []
@@ -1035,10 +1047,13 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         mode_before = mode
         if mode_before == "if":
             theta_ctrl_old = theta_if
+            omega_ctrl_old = omega_if
         elif mode_before == "enc":
             theta_ctrl_old = theta_true
+            omega_ctrl_old = tr.omega_e
         else:
             theta_ctrl_old = out.theta_e
+            omega_ctrl_old = out.omega_e if transition == "v011" else omega_f
 
         switched_now = False
         if mode == "if":
@@ -1072,6 +1087,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                 t_switch = first_switch_t = tr.t
                 e_theta_at_switch = abs(math.degrees(wrap_pi(theta_true - out.theta_e)))
                 switch_iq0 = switch_idq0[1]
+                switch_i_true_d, switch_i_true_q = tr.i_d, tr.i_q
             if start == "if":
                 omega_if_at_switch = omega_if
                 if transition == "v011":
@@ -1131,7 +1147,8 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
             theta_ctrl, omega_ctrl = theta_if, omega_if
 
         if transition == "v012" and mode != mode_before:
-            _rotate_current_controller_integrators(ctrl, theta_ctrl_old, theta_ctrl)
+            _preserve_current_controller_output(
+                ctrl, i_ab, theta_ctrl_old, omega_ctrl_old, theta_ctrl, omega_ctrl)
 
         id_ref = 0.0
         spd_out = math.nan
@@ -1165,6 +1182,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         theta_true_arr[k], omega_true_arr[k] = theta_true, tr.omega_e
         theta_hat_arr[k], omega_hat_arr[k] = out.theta_e, out.omega_e
         omega_m_arr[k] = tr.omega_m
+        id_true_arr[k] = tr.i_d
         iq_true_arr[k], iq_ctrl_arr[k] = tr.i_q, i_dq[1]
 
         trace_row: list[float | str] = [
@@ -1226,6 +1244,13 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
 
     omega_m_window = t_arr >= t_arr[-1] - 0.3 if frames else np.zeros(0, dtype=bool)
     omega_m_p2p = float(np.ptp(omega_m_arr[omega_m_window])) if np.any(omega_m_window) else nan
+    if first_switch_k is not None:
+        excursion_end = min(frames, first_switch_k + round(0.010 / drive.ts) + 1)
+        di = id_true_arr[first_switch_k:excursion_end] - switch_i_true_d
+        dq = iq_true_arr[first_switch_k:excursion_end] - switch_i_true_q
+        iq_true_excursion = float(np.max(np.hypot(di, dq)))
+    else:
+        iq_true_excursion = nan
     result: dict[str, Any] = {
         "switched": switched,
         "t_switch": t_switch,
@@ -1246,6 +1271,7 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         "sigma_omega_hat": sigma_omega_hat,
         "sigma_omega_f": sigma_omega_f,
         "omega_m_p2p_last_0_3s": omega_m_p2p,
+        "i_dq_true_excursion_10ms_a": iq_true_excursion,
         "fallback_t": fallback_t,
         "fallback_omega_e": fallback_omega_e,
         "switch_snapshot_columns": list(TRACE_B_COLUMNS),
@@ -1979,6 +2005,8 @@ def summarize_plan_b(results: dict, cases) -> dict:
             fallbacks = [result["n_fallbacks"] for _, result in selected]
             omega_m_p2p = [result["omega_m_p2p_last_0_3s"] for _, result in selected
                            if math.isfinite(result["omega_m_p2p_last_0_3s"])]
+            dq_excursion = [result["i_dq_true_excursion_10ms_a"] for _, result in selected
+                            if math.isfinite(result["i_dq_true_excursion_10ms_a"])]
             summary[scenario][candidate] = {
                 "success_count": sum(bool(result["success"]) for _, result in selected),
                 "total": len(selected),
@@ -1999,6 +2027,8 @@ def summarize_plan_b(results: dict, cases) -> dict:
                 if fallbacks else math.nan,
                 "median_omega_m_p2p_last_0_3s": float(np.median(omega_m_p2p))
                 if omega_m_p2p else math.nan,
+                "median_i_dq_true_excursion_10ms_a": float(np.median(dq_excursion))
+                if dq_excursion else math.nan,
             }
     return summary
 
@@ -2111,7 +2141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("candidate scenario successes/total median_rms_deg worst_cell "
               "worst_cell_median_rms_deg median_t_switch_s median_iq_step_at_switch_a "
               "median_sigma_omega_hat median_sigma_omega_f median_n_fallbacks "
-              "median_omega_m_p2p_last_0_3s")
+              "median_omega_m_p2p_last_0_3s median_i_dq_true_excursion_10ms_a")
         for candidate in RANKED + ("O0-R", "O2-J"):
             for scenario in scenarios_b():
                 row = summary[scenario][candidate]
@@ -2126,7 +2156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"{row['median_sigma_omega_hat']:.6f} "
                       f"{row['median_sigma_omega_f']:.6f} "
                       f"{row['median_n_fallbacks']:.6f} "
-                      f"{row['median_omega_m_p2p_last_0_3s']:.6f}")
+                      f"{row['median_omega_m_p2p_last_0_3s']:.6f} "
+                      f"{row['median_i_dq_true_excursion_10ms_a']:.6f}")
         return 0
 
     if args.cmd == "trace-b":
