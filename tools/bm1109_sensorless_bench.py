@@ -517,11 +517,39 @@ OBSERVER_STEP_PARAMS = ("v_ab_applied", "i_ab_meas", "theta_dq", "omega_dq")
 class AnglePll:
     """PLL 2-го порядка по углу (float): вход — измеренный угол, выход θ̂, ω̂."""
 
-    def __init__(self, ts: float, wn: float, zeta: float = 0.7):
-        self.ts, self.kp, self.ki = ts, 2.0 * zeta * wn, wn * wn
-        self.theta, self.omega, self.integ = 0.0, 0.0, 0.0
+    def __init__(self, ts: float, wn: float, zeta: float = 0.7,
+                 dtype: np.dtype | type = np.float64):
+        self.dtype = np.dtype(dtype)
+        self._cast = self.dtype.type
+        if self.dtype == np.dtype(np.float32):
+            ts, wn, zeta = self._cast(ts), self._cast(wn), self._cast(zeta)
+            self.ts = ts
+            self.kp = self._cast(self._cast(2.0) * zeta * wn)
+            self.ki = self._cast(wn * wn)
+            self.theta = self.omega = self.integ = self._cast(0.0)
+        else:
+            self.ts, self.kp, self.ki = ts, 2.0 * zeta * wn, wn * wn
+            self.theta, self.omega, self.integ = 0.0, 0.0, 0.0
+
+    def _wrap_f32(self, value: np.float32, positive: bool = False) -> np.float32:
+        d = self._cast
+        two_pi = d(2.0 * math.pi)
+        if positive:
+            return d(np.remainder(value, two_pi))
+        pi = d(math.pi)
+        wrapped = d(np.remainder(d(value + pi), two_pi) - pi)
+        return pi if wrapped == -pi else wrapped
 
     def update(self, theta_meas: float) -> tuple[float, float]:
+        if self.dtype == np.dtype(np.float32):
+            d = self._cast
+            theta_meas = d(theta_meas)
+            err = self._wrap_f32(d(theta_meas - self.theta))
+            self.integ = d(self.integ + d(self.ki * err * self.ts))
+            self.omega = d(self.kp * err + self.integ)
+            theta_now = self._wrap_f32(d(self.theta + d(self.kp * err * self.ts)), True)
+            self.theta = self._wrap_f32(d(self.theta + d(self.omega * self.ts)), True)
+            return float(theta_now), float(self.omega)
         err = wrap_pi(theta_meas - self.theta)  # self.theta — прогноз на этот отсчёт
         self.integ += self.ki * err * self.ts
         self.omega = self.kp * err + self.integ
@@ -541,16 +569,37 @@ class FluxObserverO1a:
 
     def __init__(self, params: PmsmParams, ts: float, kappa: float = 0.2,
                  omega_c_min: float = 1.0, pll_wn: float = TWO_PI * 50.0,
-                 dc_release: tuple[float, float] | None = None):
-        self.p, self.ts, self.kappa, self.omega_c_min = params, ts, kappa, omega_c_min
-        self.dc_release = dc_release
-        self.t = 0.0
-        self.psi = [0.0, 0.0]
-        self.pll = AnglePll(ts, pll_wn)
+                 dc_release: tuple[float, float] | None = None,
+                 dtype: np.dtype | type = np.float64):
+        self.dtype = np.dtype(dtype)
+        self._cast = self.dtype.type
+        if self.dtype == np.dtype(np.float32):
+            d = self._cast
+            self.p, self.ts = params, d(ts)
+            self.kappa, self.omega_c_min = d(kappa), d(omega_c_min)
+            self.dc_release = tuple(map(d, dc_release)) if dc_release is not None else None
+            self.t = d(0.0)
+            self.psi = np.zeros(2, dtype=self.dtype)
+            self.pll = AnglePll(ts, pll_wn, dtype=self.dtype)
+        else:
+            self.p, self.ts, self.kappa, self.omega_c_min = params, ts, kappa, omega_c_min
+            self.dc_release = dc_release
+            self.t = 0.0
+            self.psi = [0.0, 0.0]
+            self.pll = AnglePll(ts, pll_wn)
 
     @property
     def omega_c(self) -> float:
         """Правило ТЗ v0.10 §5.6: `ω_c = max(κ·|ω̂_e|, ω_c,min)`, объявлено до прогона."""
+        if self.dtype == np.dtype(np.float32):
+            d = self._cast
+            wc = d(max(d(self.kappa * abs(self.pll.omega)), self.omega_c_min))
+            if self.dc_release is not None:
+                t_on, t_ramp = self.dc_release
+                scale = d(1.0 - d((self.t - t_on) / t_ramp))
+                scale = d(min(d(1.0), max(d(0.0), scale)))
+                wc = d(wc * scale)
+            return wc
         wc = max(self.kappa * abs(self.pll.omega), self.omega_c_min)
         if self.dc_release is None:
             return wc
@@ -559,6 +608,25 @@ class FluxObserverO1a:
 
     def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
              theta_dq: float, omega_dq: float) -> ObserverOutput:
+        if self.dtype == np.dtype(np.float32):
+            d = self._cast
+            v_ab_applied = np.asarray(v_ab_applied, dtype=self.dtype)
+            i_ab_meas = np.asarray(i_ab_meas, dtype=self.dtype)
+            theta_dq, omega_dq = d(theta_dq), d(omega_dq)
+            R, L, h, wc = d(self.p.R), d(self.p.Ld), self.ts, self.omega_c
+            for k in (0, 1):
+                e = d(v_ab_applied[k] - d(R * i_ab_meas[k]))
+                self.psi[k] = d(self.psi[k] + d(h * d(e - d(wc * self.psi[k]))))
+            pr_a = d(self.psi[0] - d(L * i_ab_meas[0]))
+            pr_b = d(self.psi[1] - d(L * i_ab_meas[1]))
+            theta = d(np.arctan2(pr_b, pr_a))
+            w = d(self.pll.omega)
+            if wc > 0.0 and abs(w) > 1e-6:
+                theta = d(theta - d(np.arctan(d(wc / w))))
+            th, om = self.pll.update(theta)
+            self.t = d(self.t + h)
+            resid = d(np.hypot(pr_a, pr_b) - d(self.p.psi_f))
+            return ObserverOutput(float(th), float(om), float(resid))
         R, L, h, wc = self.p.R, self.p.Ld, self.ts, self.omega_c
         for k in (0, 1):
             e = v_ab_applied[k] - R * i_ab_meas[k]
@@ -988,6 +1056,7 @@ def build_candidates(lib: ctypes.CDLL | None, obs_params: PmsmParams, drive: Dri
         "O0": lambda: O0Adapter(lib, obs_params, drive),
         "O0-R": lambda: O0Adapter(lib, obs_params, drive, O0R_KP, O0R_KI),
         "O1a": lambda: FluxObserverO1a(obs_params, drive.ts),
+        "O1a-f32": lambda: FluxObserverO1a(obs_params, drive.ts, dtype=np.float32),
         "N1": lambda: make_n1(obs_params, drive.ts),
         "O1b": lambda: FluxObserverO1b(obs_params, drive.ts),
         "O2-4": lambda: LuenbergerO2(obs_params, drive.ts, omega0=w_e0),
@@ -1345,6 +1414,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     t.add_argument("--seed", type=int, required=True)
     t.add_argument("--dec", type=int, default=10)
     t.add_argument("--out", type=Path, required=True)
+    f = sub.add_parser("f32-check", help="сравнить O1a и O1a-f32 на номинальных клетках")
+    f.add_argument("--seeds", type=int, default=3)
     b = sub.add_parser("bench", help="прогон плана §6–§7 и report.json")
     b.add_argument("--seeds", type=int, default=10)
     b.add_argument("--workers", type=int, default=1)
@@ -1402,6 +1473,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 path = args.out / f"{cell.replace('|', '_')}_seed{args.seed}.npz"
                 np.savez_compressed(path, candidates=np.asarray(names), **values)
                 print(path)
+        return 0
+
+    if args.cmd == "f32-check":
+        if args.seeds < 1:
+            print("seeds must be >= 1", file=sys.stderr)
+            return 2
+        names = ("O1a", "O1a-f32")
+        print("scenario model seeds O1a_rms_deg O1a-f32_rms_deg diff_deg")
+        for scen_name in ("S4", "S2-15", "S7"):
+            for meas in MEAS_MODELS:
+                rms = {name: [] for name in names}
+                for seed in range(1, args.seeds + 1):
+                    result = run_case(None, scenarios()[scen_name], meas, (1.0, 1.0),
+                                      seed, names)
+                    for name in names:
+                        rms[name].append(result[name]["rms"])
+                mean_o1a = float(np.mean(rms["O1a"]))
+                mean_f32 = float(np.mean(rms["O1a-f32"]))
+                print(f"{scen_name:6s} {meas:5s} {args.seeds:5d} "
+                      f"{mean_o1a:12.6f} {mean_f32:17.6f} "
+                      f"{mean_f32 - mean_o1a:9.6f}")
         return 0
 
     if args.cmd == "golden-write":

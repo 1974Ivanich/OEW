@@ -77,6 +77,18 @@ def test_trace_case_matches_run_case_window_rms_and_time_order(lib):
     assert np.all(np.diff(trace["t"]) > 0)
 
 
+@pytest.mark.implementation
+def test_o1a_float32_rms_and_state_dtype():
+    sc = sb.scenarios()["S4"]
+    result = sb.run_case(None, sc, "b", (1.0, 1.0), 1, ("O1a", "O1a-f32"))
+    assert abs(result["O1a-f32"]["rms"] - result["O1a"]["rms"]) < 0.05
+    obs = sb.build_candidates(None, sb.PmsmParams(), sb.DriveConfig(), 165.0,
+                              ("O1a-f32",))["O1a-f32"]
+    assert obs.psi.dtype == np.float32
+    assert all(isinstance(state, np.float32)
+               for state in (obs.t, obs.pll.theta, obs.pll.omega, obs.pll.integ))
+
+
 @pytest.mark.integration
 def test_report_json_is_byte_reproducible(results, lib_path):
     again = sb.run_plan(CASES, lib_path)
