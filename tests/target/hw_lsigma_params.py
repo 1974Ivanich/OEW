@@ -50,6 +50,8 @@ APPLIED_RS = "motor_R_mOhm"
 SIGMA_L = "foc_lsigma_uH"
 # src/foc.c:193 — дефолт Ls, пока FOC_SetMotorParams не вызван с mp=/автотюном.
 DEFAULT_LS_UH = 100
+# src/foc.c:192 — дефолт Rs той же природы.
+DEFAULT_RS_MOHM = 13000
 
 
 def expected_sigma_uH(ls_uH: int, lm_uH: int, rr_mOhm: int,
@@ -116,9 +118,15 @@ def hw_lsigma_params(t):
                        "Autotune_Init; расхождение = параметры пришли в одно "
                        "место и не дошли до другого")
     else:
-        t.note("g_motor_params.Ls_uH = 0: параметры двигателя не загружались "
-               "(ни mp=, ни mpapply, ни автопани) — применён дефолт "
-               f"FOC_DEFAULT_L_UH = {DEFAULT_LS_UH} мкГн")
+        if applied_ls == DEFAULT_LS_UH:
+            t.note("g_motor_params.Ls_uH = 0 и применена Ls = "
+                   f"FOC_DEFAULT_L_UH = {DEFAULT_LS_UH} мкГн: параметры "
+                   "двигателя не загружались (ни mp=, ни mpapply, ни автопани)")
+        else:
+            t.note(f"g_motor_params.Ls_uH = 0, но применена Ls={applied_ls} мкГн "
+                   f"≠ дефолта {DEFAULT_LS_UH}: параметры дошли до FOC_SetMotorParams, "
+                   "но не до зеркала — это ровно случай mp= с a7=0 "
+                   "(src/cli.c:405): вернул @MP:OK, поле не обновил")
 
     if mirror_rs:
         t.check("зеркало g_motor_params.Rs_mOhm совпадает с применённой Rs",
@@ -129,8 +137,14 @@ def hw_lsigma_params(t):
                        "телеметрия показывает не то сопротивление, которым "
                        "считается регулятор")
     else:
-        t.note("g_motor_params.Rs_mOhm = 0: Rs тоже не загружалась — "
-               "применён дефолт FOC_DEFAULT_R_MOHM")
+        if applied_rs == DEFAULT_RS_MOHM:
+            t.note("g_motor_params.Rs_mOhm = 0 и применена Rs = "
+                   f"FOC_DEFAULT_R_MOHM = {DEFAULT_RS_MOHM} мОм: Rs тоже "
+                   "не загружалась")
+        else:
+            t.note(f"g_motor_params.Rs_mOhm = 0, но применена Rs={applied_rs} мОм "
+                   f"≠ дефолта {DEFAULT_RS_MOHM}: параметры дошли до FOC, но не "
+                   "до зеркала (так же, как Ls выше)")
 
     tr_manual = bool(mask & AT_VALID_TR_MANUAL)
     tr_measured = bool(mask & AT_VALID_TR) and not tr_manual
@@ -141,9 +155,11 @@ def hw_lsigma_params(t):
            f"mask=0x{mask:08X})")
 
     if sigma == applied_ls:
-        t.note("Lσ = Ls: требование 6 (§5.6 ТЗ slip-PM-off) на цели сейчас "
-               "ничего не меняет — RUN до/после в приёмку не нужен; прогнать "
-               "повторно после того, как на плату уйдут параметры АД")
+        t.note("Lσ = Ls: требование 6 не меняет поведение этой прошивки — "
+               "сравнительный RUN до/после для него не нужен. Это ответ только "
+               "на вопрос о влиянии на поведение: структурное отключение "
+               "slip-модели из него НЕ следует — потребители slip и прочие "
+               "АД-допущения FOC-тракта остаются, аудит §5.6 ТЗ нужен отдельно")
     else:
         ratio = 100.0 * sigma / applied_ls if applied_ls else 0.0
         t.note(f"Lσ = {sigma} мкГн = {ratio:.1f} % от Ls={applied_ls} мкГн: "

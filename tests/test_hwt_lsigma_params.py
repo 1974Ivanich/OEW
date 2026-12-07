@@ -152,3 +152,29 @@ def test_sim_and_mock_declare_the_same_not_applied_state():
     ) == fixture["sym"]["foc_lsigma_uH"], (
         "при значениях фикстуры сценарий обязан получать PASS, а не отказ по "
         "формуле")
+
+
+def test_defaults_match_the_firmware_and_the_noop_note_keeps_its_caveat():
+    """Дефолты Ls/Rs — из `src/foc.c`, а «Lσ = Ls» не выдаётся за отключение slip.
+
+    Дефолты нужны сценарию, чтобы отличать «параметры не загружались» от
+    «загружались, но до зеркала не дошли». А оговорка в ноте — потому что из
+    «Lσ = Ls» следует только отсутствие влияния на поведение: структурное
+    отключение slip-модели и остальные АД-допущения FOC-тракта этим не
+    закрываются, и отчёт стенда не должен читаться как «требование 6 закрыто».
+    """
+    from tools.hwt_target import load_scenario  # noqa: F401  (через _scenario_function)
+
+    scenario = _scenario_function()
+    source = (ROOT / "src" / "foc.c").read_text(encoding="utf-8")
+    for name in ("FOC_DEFAULT_L_UH", "FOC_DEFAULT_R_MOHM"):
+        assert f"#define {name}" in source
+    assert int(re.search(r"#define\s+FOC_DEFAULT_L_UH\s+(\d+)", source).group(1)) \
+        == scenario.__globals__["DEFAULT_LS_UH"]
+    assert int(re.search(r"#define\s+FOC_DEFAULT_R_MOHM\s+(\d+)", source).group(1)) \
+        == scenario.__globals__["DEFAULT_RS_MOHM"]
+
+    code = _scenario_source()
+    assert "структурное отключение" in code and "НЕ следует" in code, (
+        "нота «Lσ = Ls» обязана прямо говорить, что структурное отключение "
+        "slip-модели из неё не следует")
