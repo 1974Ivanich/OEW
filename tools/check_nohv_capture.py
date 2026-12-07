@@ -193,6 +193,15 @@ def check_capture(root: Path) -> int:
         except (OSError, StopIteration, UnicodeError) as exc:
             fail(errors, f"{path.name}: cannot read CSV ({exc})")
 
+    by_index: dict[int, list[str]] = {}
+    for frame in frames:
+        by_index.setdefault(int(frame), []).append(frame)
+    for index, tags in sorted(by_index.items()):
+        if len(tags) > 1:
+            joined = ", ".join("frame_" + tag for tag in sorted(tags))
+            fail(errors, f"{joined} collapse to one index {index}: "
+                         f"duplicate frame tags")
+
     for frame in sorted(frames):
         counts = frames[frame]
         missing = sorted(set(CHANNELS) - set(counts))

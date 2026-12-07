@@ -449,6 +449,19 @@ def test_capture_gate_accepts_leading_zero_frame_name(tmp_path):
     assert chk.check_capture(tmp_path) == 0
 
 
+def test_capture_gate_rejects_duplicate_frame_tags(tmp_path, capsys):
+    """Два тега с одним индексом (001 и 0001) — отказ, а не два кадра из одного."""
+    _write_capture(tmp_path)
+    for channel in chk.CHANNELS:
+        (tmp_path / f"frame_001_{channel}.csv").rename(
+            tmp_path / f"frame_0001_{channel}.csv")
+        _write_frame(tmp_path, "001", channel)
+    _write_report(tmp_path, frames=("001",))
+    assert chk.check_capture(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "duplicate frame tags" in out and "index 1" in out
+
+
 def test_capture_gate_rejects_non_finite_volts(tmp_path, capsys):
     """NaN/inf в volts — отказ (иначе метрики кадра станут NaN молча)."""
     _write_capture(tmp_path)
