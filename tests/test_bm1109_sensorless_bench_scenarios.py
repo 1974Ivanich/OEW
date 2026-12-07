@@ -89,6 +89,49 @@ def test_o1a_float32_rms_and_state_dtype():
                for state in (obs.t, obs.pll.theta, obs.pll.omega, obs.pll.integ))
 
 
+@pytest.mark.implementation
+def test_o2_jacobian_matches_central_finite_differences():
+    rng = np.random.default_rng(8127)
+    params = sb.PmsmParams(B=0.023)
+    observer = sb.ArticleObserverO2J(params, sb.DriveConfig().ts)
+    x = np.array([rng.uniform(-8.0, 8.0), rng.uniform(-8.0, 8.0),
+                  rng.uniform(-400.0, 400.0), rng.uniform(-math.pi, math.pi),
+                  rng.uniform(-4.0, 4.0)])
+    u = (float(rng.uniform(-100.0, 100.0)), float(rng.uniform(-100.0, 100.0)))
+    jac = observer._jac(x, u)
+    numeric = np.empty_like(jac)
+    for column in range(len(x)):
+        step = 1e-5 * max(1.0, abs(x[column]))
+        plus, minus = x.copy(), x.copy()
+        plus[column] += step
+        minus[column] -= step
+        numeric[:, column] = (observer._f(plus, u) - observer._f(minus, u)) / (2.0 * step)
+    np.testing.assert_allclose(jac, numeric, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.implementation
+def test_rho_recording_does_not_change_run_stats():
+    sc = sb.scenarios()["S4"]
+    names = ("O2-J", "O2-4", "O2-5")
+    expected = sb.run_case(None, sc, "b", (1.0, 1.0), 1, names)
+    r, mask, observers = sb._simulate_case(
+        None, sc, "b", (1.0, 1.0), 1, names, record_rho=True)
+    assert sb._case_stats(r, mask, names) == expected
+    assert all(len(observers[name].rho_log) == len(r.t) for name in names)
+
+
+@pytest.mark.implementation
+def test_rho_case_reports_finite_stats_and_full_logs():
+    sc = sb.scenarios()["S4"]
+    names = ("O2-J", "O2-4", "O2-5")
+    r, _, observers = sb._simulate_case(
+        None, sc, "b", (1.0, 1.0), 1, names, record_rho=True)
+    stats = sb.rho_case(None, sc, "b", (1.0, 1.0), 1)
+    assert all(math.isfinite(stats[name]["rho_max"]) for name in names)
+    assert all(len(observers[name].rho_log) == len(r.t) for name in names)
+    assert all(len(stats[name]["eig_abs_p50"]) == len(observers[name].x) for name in names)
+
+
 @pytest.mark.integration
 def test_report_json_is_byte_reproducible(results, lib_path):
     again = sb.run_plan(CASES, lib_path)

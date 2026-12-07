@@ -712,6 +712,8 @@ class LuenbergerO2:
         self.Rm = np.eye(2) * r_meas
         self.H = np.zeros((2, n))
         self.H[0, 0] = self.H[1, 1] = 1.0
+        self.rho_log: list[float] | None = None
+        self.rho_eig_log: list[list[float]] | None = None
 
     def _f(self, x: np.ndarray, v: tuple[float, float]) -> np.ndarray:
         P = self.p
@@ -758,6 +760,12 @@ class LuenbergerO2:
         det = S[0, 0] * S[1, 1] - S[0, 1] * S[1, 0]
         s_inv = np.array([[S[1, 1], -S[0, 1]], [-S[1, 0], S[0, 0]]]) / det
         K = Pm[:, :2] @ s_inv
+        if self.rho_log is not None:
+            F_error = (np.eye(len(x)) - K @ self.H) @ F
+            eig_abs = np.sort(np.abs(np.linalg.eigvals(F_error)))[::-1]
+            self.rho_log.append(float(eig_abs[0]))
+            if self.rho_eig_log is not None:
+                self.rho_eig_log.append(eig_abs.tolist())
         x = x + K @ y
         self.P = (np.eye(len(x)) - K @ self.H) @ Pm
         x[3] = wrap_2pi(x[3])
@@ -930,6 +938,8 @@ class ArticleObserverO2J:
         self.x = np.array([0.0, 0.0, omega_m0, 0.0, 0.0])
         self.phi = 0.0
         self.m_inv = np.linalg.inv(np.eye(5) + ts * j @ ARTICLE_C)
+        self.rho_log: list[float] | None = None
+        self.rho_eig_log: list[list[float]] | None = None
 
     def _f(self, x: np.ndarray, u: tuple[float, float]) -> np.ndarray:
         P = self.p
@@ -941,11 +951,36 @@ class ArticleObserverO2J:
             (-P.R * i_q - P.p * P.Ld * w * i_d - P.p * w * P.psi_f * c + u[1]) / P.Lq,
             (te - P.B * w - tm) / P.J, 0.0, 0.0])
 
+    def _jac(self, x: np.ndarray, u: tuple[float, float]) -> np.ndarray:
+        P = self.p
+        i_d, i_q, w, th, _tm = x
+        s, c = math.sin(th), math.cos(th)
+        p = P.p
+        a = np.zeros((5, 5))
+        a[0] = (-P.R / P.Ld, p * P.Lq * w / P.Ld,
+                p * (P.Lq * i_q + P.psi_f * s) / P.Ld,
+                p * w * P.psi_f * c / P.Ld, 0.0)
+        a[1] = (-p * P.Ld * w / P.Lq, -P.R / P.Lq,
+                -p * (P.Ld * i_d + P.psi_f * c) / P.Lq,
+                p * w * P.psi_f * s / P.Lq, 0.0)
+        a[2] = (1.5 * p * i_q * (P.Ld - P.Lq) - 1.5 * p * P.psi_f * s,
+                1.5 * p * i_d * (P.Ld - P.Lq) + 1.5 * p * P.psi_f * c,
+                -P.B, -1.5 * p * P.psi_f * (i_q * s + i_d * c),
+                -1.0)
+        a[2] *= 1.0 / P.J
+        return a
+
     def step(self, v_ab_applied: tuple[float, float], i_ab_meas: tuple[float, float],
              theta_dq: float, omega_dq: float) -> ObserverOutput:
         h = self.ts
         y = np.array(park(*i_ab_meas, self.phi))
         u = park(*v_ab_applied, self.phi)
+        if self.rho_log is not None:
+            F_error = self.m_inv @ (np.eye(5) + h * self._jac(self.x, u))
+            eig_abs = np.sort(np.abs(np.linalg.eigvals(F_error)))[::-1]
+            self.rho_log.append(float(eig_abs[0]))
+            if self.rho_eig_log is not None:
+                self.rho_eig_log.append(eig_abs.tolist())
         x = self.m_inv @ (self.x + h * self._f(self.x, u) + h * self.J @ y)
         resid = float(np.sum((y - x[:2]) ** 2))
         c, s = math.cos(x[3]), math.sin(x[3])
@@ -1049,7 +1084,8 @@ def theta0_for_seed(seed: int) -> float:
 
 
 def build_candidates(lib: ctypes.CDLL | None, obs_params: PmsmParams, drive: DriveConfig,
-                     omega_m0: float, names: Sequence[str]) -> dict[str, Observer]:
+                     omega_m0: float, names: Sequence[str],
+                     record_rho: bool = False) -> dict[str, Observer]:
     """`omega_m0` — заданная скорость в момент пуска (известна алгоритму из задания)."""
     w_e0 = obs_params.p * omega_m0
     make: dict[str, Callable[[], Observer]] = {
@@ -1063,7 +1099,13 @@ def build_candidates(lib: ctypes.CDLL | None, obs_params: PmsmParams, drive: Dri
         "O2-5": lambda: LuenbergerO2(obs_params, drive.ts, with_load=True, omega0=w_e0),
         "O2-J": lambda: ArticleObserverO2J(obs_params, drive.ts, omega_m0=omega_m0),
     }
-    return {n: make[n]() for n in names}
+    candidates = {n: make[n]() for n in names}
+    if record_rho:
+        for n in ("O2-J", "O2-4", "O2-5"):
+            if n in candidates:
+                candidates[n].rho_log = []
+                candidates[n].rho_eig_log = []
+    return candidates
 
 
 def _stats(e: np.ndarray) -> dict[str, float]:
@@ -1074,25 +1116,32 @@ def _stats(e: np.ndarray) -> dict[str, float]:
 
 def _simulate_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
                    mismatch: tuple[float, float], seed: int, names: Sequence[str],
-                   drive: DriveConfig) -> tuple[RunResult, np.ndarray]:
+                   drive: DriveConfig = DriveConfig(),
+                   record_rho: bool = False
+                   ) -> tuple[RunResult, np.ndarray, dict[str, Observer]]:
     P = PmsmParams()
     w0 = scen.profile(0.0) if scen.profile is not None else N_MAX
     plant = PmsmPlant(P, drive, omega_m0=w0, theta0=theta0_for_seed(seed), load=scen.load)
     plant.speed_profile = scen.profile
     mm = MeasurementModel.ideal() if meas == "a" else MeasurementModel.mismatched()
-    obs = build_candidates(lib, P.scaled(r=mismatch[0], psi=mismatch[1]), drive, w0, names)
+    obs = build_candidates(lib, P.scaled(r=mismatch[0], psi=mismatch[1]), drive, w0, names,
+                           record_rho=record_rho)
     frames = int(round(scen.duration / drive.ts))
     iq_cmd = SpeedPi(N_MAX, drive.ts) if scen.profile is None else None
     r = run_observer_only(plant, mm, seed, obs, frames, iq_ref=scen.iq, iq_cmd=iq_cmd)
     mask = (r.t >= scen.t_win) & (np.abs(r.omega_e) >= P.p * scen.w_win)
-    return r, mask
+    if record_rho:
+        for observer in obs.values():
+            rho_log = getattr(observer, "rho_log", None)
+            eig_log = getattr(observer, "rho_eig_log", None)
+            if rho_log is not None:
+                assert len(rho_log) == len(r.t)
+                assert eig_log is not None and len(eig_log) == len(r.t)
+    return r, mask, obs
 
 
-def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple[float, float],
-             seed: int, names: Sequence[str], drive: DriveConfig = DriveConfig()
-             ) -> dict[str, dict[str, float]]:
-    """Один прогон: объект статьи, наблюдатели с параметрами `R·r`, `ψf·psi`."""
-    r, mask = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
+def _case_stats(r: RunResult, mask: np.ndarray,
+                names: Sequence[str]) -> dict[str, dict[str, float]]:
     out = {}
     for n in names:
         e = r.e_theta(n)
@@ -1111,13 +1160,21 @@ def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple
     return out
 
 
+def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple[float, float],
+             seed: int, names: Sequence[str], drive: DriveConfig = DriveConfig()
+             ) -> dict[str, dict[str, float]]:
+    """Один прогон: объект статьи, наблюдатели с параметрами `R·r`, `ψf·psi`."""
+    r, mask, _ = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
+    return _case_stats(r, mask, names)
+
+
 def trace_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
                mismatch: tuple[float, float], seed: int, names: Sequence[str],
                dec: int = 10, drive: DriveConfig = DriveConfig()) -> dict[str, np.ndarray]:
     """Прогон как `run_case`; вернуть прореженные трассы в радианах."""
     if dec < 1:
         raise ValueError("dec must be >= 1")
-    r, _ = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
+    r, _, _ = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
     sl = slice(None, None, dec)
     trace = {"t": r.t[sl], "theta_e": r.theta_e[sl], "omega_e": r.omega_e[sl]}
     for n in names:
@@ -1125,6 +1182,35 @@ def trace_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
         trace[f"omega_hat:{n}"] = r.omega_hat[n][sl]
         trace[f"e_theta:{n}"] = r.e_theta(n)[sl]
     return trace
+
+
+def rho_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
+             mismatch: tuple[float, float], seed: int) -> dict[str, dict]:
+    names = ("O2-J", "O2-4", "O2-5")
+    r, mask, observers = _simulate_case(lib, scen, meas, mismatch, seed, names,
+                                        record_rho=True)
+    out = {}
+    for name in names:
+        observer = observers[name]
+        log = observer.rho_log
+        eig_log = observer.rho_eig_log
+        assert log is not None and len(log) == len(r.t)
+        assert eig_log is not None and len(eig_log) == len(r.t)
+        values = np.asarray(log, dtype=float)[mask]
+        rho_p50 = float(np.percentile(values, 50))
+        median_index = int(np.argmin(np.abs(values - rho_p50)))
+        window_indices = np.flatnonzero(mask)
+        eig_abs_p50 = eig_log[int(window_indices[median_index])]
+        out[name] = {
+            "rho_max": float(np.max(values)),
+            "rho_p50": rho_p50,
+            "rho_p95": float(np.percentile(values, 95)),
+            "frac_ge_1": float(np.mean(values >= 1.0)),
+            "f_slow_hz": (math.nan if rho_p50 >= 1.0 else
+                          -math.log(rho_p50) / (2.0 * math.pi * DriveConfig().ts)),
+            "eig_abs_p50": eig_abs_p50,
+        }
+    return out
 
 
 def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, float], int]]:
@@ -1416,6 +1502,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     t.add_argument("--out", type=Path, required=True)
     f = sub.add_parser("f32-check", help="сравнить O1a и O1a-f32 на номинальных клетках")
     f.add_argument("--seeds", type=int, default=3)
+    rho = sub.add_parser("rho-check", help="спектральный радиус перехода ошибки O2")
+    rho.add_argument("--out", type=Path, required=True)
     b = sub.add_parser("bench", help="прогон плана §6–§7 и report.json")
     b.add_argument("--seeds", type=int, default=10)
     b.add_argument("--workers", type=int, default=1)
@@ -1494,6 +1582,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{scen_name:6s} {meas:5s} {args.seeds:5d} "
                       f"{mean_o1a:12.6f} {mean_f32:17.6f} "
                       f"{mean_f32 - mean_o1a:9.6f}")
+        return 0
+
+    if args.cmd == "rho-check":
+        scenarios_to_check = ("S2-5", "S2-10", "S2-15", "S2-20", "S2-30",
+                              "S4", "S9-50", "S9-150")
+        names = ("O2-J", "O2-4", "O2-5")
+        results = {}
+        for scen_name in scenarios_to_check:
+            scenario_results = {}
+            for resistance, psi in MISMATCH_GRID:
+                cell = f"R{resistance:.1f}|psi{psi:.1f}"
+                scenario_results[cell] = rho_case(
+                    None, scenarios()[scen_name], "b", (resistance, psi), 1)
+            results[scen_name] = scenario_results
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(results, sort_keys=True, indent=2,
+                                       allow_nan=True) + "\n", encoding="utf-8")
+        print("scenario name rho_max_max frac_ge_1_max f_slow_hz_min f_slow_hz_max")
+        for scen_name in scenarios_to_check:
+            for name in names:
+                stats = [cell[name] for cell in results[scen_name].values()]
+                f_slow = [v["f_slow_hz"] for v in stats if math.isfinite(v["f_slow_hz"])]
+                lo = min(f_slow) if f_slow else math.nan
+                hi = max(f_slow) if f_slow else math.nan
+                print(f"{scen_name:6s} {name:5s} "
+                      f"{max(v['rho_max'] for v in stats):.6f} "
+                      f"{max(v['frac_ge_1'] for v in stats):.6f} "
+                      f"{lo:.6f} {hi:.6f}")
+        print("S4 nominal eig_abs_p50:")
+        for name in names:
+            print(f"  {name}: {json.dumps(results['S4']['R1.0|psi1.0'][name]['eig_abs_p50'])}")
         return 0
 
     if args.cmd == "golden-write":
