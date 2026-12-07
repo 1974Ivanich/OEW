@@ -5,6 +5,7 @@ import inspect
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tools import bm1109_sensorless_bench as sb
@@ -15,6 +16,11 @@ CASES = [("S2-30", "a", (1.0, 1.0), 1), ("S4", "a", (1.0, 1.0), 1), ("S4", "b", 
 @pytest.fixture(scope="module")
 def lib_path(tmp_path_factory) -> Path:
     return sb.build_o0_library(tmp_path_factory.mktemp("o0s"))
+
+
+@pytest.fixture(scope="module")
+def lib(lib_path):
+    return sb.load_o0_library(lib_path)
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +63,18 @@ def test_dyno_profile_drives_true_speed():
 @pytest.mark.implementation
 def test_theta0_depends_only_on_seed():
     assert sb.theta0_for_seed(3) == sb.theta0_for_seed(3) != sb.theta0_for_seed(4)
+
+
+@pytest.mark.implementation
+def test_trace_case_matches_run_case_window_rms_and_time_order(lib):
+    sc = sb.scenarios()["S4"]
+    trace = sb.trace_case(lib, sc, "a", (1.0, 1.0), 1, ("O1a",), dec=1)
+    result = sb.run_case(lib, sc, "a", (1.0, 1.0), 1, ("O1a",))
+    mask = ((trace["t"] >= sc.t_win)
+            & (np.abs(trace["omega_e"]) >= sb.PmsmParams().p * sc.w_win))
+    rms_deg = math.degrees(np.sqrt(np.mean(trace["e_theta:O1a"][mask] ** 2)))
+    assert rms_deg == pytest.approx(result["O1a"]["rms"], abs=1e-9)
+    assert np.all(np.diff(trace["t"]) > 0)
 
 
 @pytest.mark.integration

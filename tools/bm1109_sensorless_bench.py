@@ -1003,10 +1003,9 @@ def _stats(e: np.ndarray) -> dict[str, float]:
             "p95": float(np.percentile(a, 95))}
 
 
-def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple[float, float],
-             seed: int, names: Sequence[str], drive: DriveConfig = DriveConfig()
-             ) -> dict[str, dict[str, float]]:
-    """Один прогон: объект статьи, наблюдатели с параметрами `R·r`, `ψf·psi`."""
+def _simulate_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
+                   mismatch: tuple[float, float], seed: int, names: Sequence[str],
+                   drive: DriveConfig) -> tuple[RunResult, np.ndarray]:
     P = PmsmParams()
     w0 = scen.profile(0.0) if scen.profile is not None else N_MAX
     plant = PmsmPlant(P, drive, omega_m0=w0, theta0=theta0_for_seed(seed), load=scen.load)
@@ -1017,6 +1016,14 @@ def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple
     iq_cmd = SpeedPi(N_MAX, drive.ts) if scen.profile is None else None
     r = run_observer_only(plant, mm, seed, obs, frames, iq_ref=scen.iq, iq_cmd=iq_cmd)
     mask = (r.t >= scen.t_win) & (np.abs(r.omega_e) >= P.p * scen.w_win)
+    return r, mask
+
+
+def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple[float, float],
+             seed: int, names: Sequence[str], drive: DriveConfig = DriveConfig()
+             ) -> dict[str, dict[str, float]]:
+    """Один прогон: объект статьи, наблюдатели с параметрами `R·r`, `ψf·psi`."""
+    r, mask = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
     out = {}
     for n in names:
         e = r.e_theta(n)
@@ -1033,6 +1040,22 @@ def run_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str, mismatch: tuple
                    "t_conv": conv, "finite": finite})
         out[n] = st
     return out
+
+
+def trace_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
+               mismatch: tuple[float, float], seed: int, names: Sequence[str],
+               dec: int = 10, drive: DriveConfig = DriveConfig()) -> dict[str, np.ndarray]:
+    """Прогон как `run_case`; вернуть прореженные трассы в радианах."""
+    if dec < 1:
+        raise ValueError("dec must be >= 1")
+    r, _ = _simulate_case(lib, scen, meas, mismatch, seed, names, drive)
+    sl = slice(None, None, dec)
+    trace = {"t": r.t[sl], "theta_e": r.theta_e[sl], "omega_e": r.omega_e[sl]}
+    for n in names:
+        trace[f"theta_hat:{n}"] = r.theta_hat[n][sl]
+        trace[f"omega_hat:{n}"] = r.omega_hat[n][sl]
+        trace[f"e_theta:{n}"] = r.e_theta(n)[sl]
+    return trace
 
 
 def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, float], int]]:
@@ -1295,12 +1318,33 @@ def report_json(results: dict, seeds: int) -> str:
                       allow_nan=True) + "\n"
 
 
+def _parse_trace_cell(cell: str) -> tuple[str, str, tuple[float, float]]:
+    parts = cell.split("|")
+    if (len(parts) != 4 or not parts[2].startswith("R")
+            or not parts[3].startswith("psi")):
+        raise ValueError(f"invalid trace cell: {cell}")
+    scen, meas = parts[:2]
+    if scen not in scenarios() or meas not in MEAS_MODELS:
+        raise ValueError(f"invalid scenario or measurement model in trace cell: {cell}")
+    try:
+        mismatch = float(parts[2][1:]), float(parts[3][3:])
+    except ValueError as exc:
+        raise ValueError(f"invalid mismatch in trace cell: {cell}") from exc
+    return scen, meas, mismatch
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("golden-write", help="перегенерировать golden-трассу O0")
     w.add_argument("--reason", required=True, help="причина перегенерации (в коммит)")
     sub.add_parser("golden-check", help="сверить обёртку O0 с golden-трассой")
+    t = sub.add_parser("traces", help="сохранить прореженные трассы наблюдателей")
+    t.add_argument("--cell", action="append", required=True,
+                   help="ячейка вида S2-2|a|R1.0|psi1.0; повторить для нескольких")
+    t.add_argument("--seed", type=int, required=True)
+    t.add_argument("--dec", type=int, default=10)
+    t.add_argument("--out", type=Path, required=True)
     b = sub.add_parser("bench", help="прогон плана §6–§7 и report.json")
     b.add_argument("--seeds", type=int, default=10)
     b.add_argument("--workers", type=int, default=1)
@@ -1337,6 +1381,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"доля {v['capture_mean']:.2f}, медиана {v['J_inf_median_deg']:.1f}°, "
                   f"худшая {v['capture_worst_cell']}, v_min ±20 % = {v['min_speed_pct_20']}")
         print("ranking:", " > ".join(summ["ranking"]))
+        return 0
+
+    if args.cmd == "traces":
+        if args.dec < 1:
+            print("dec must be >= 1", file=sys.stderr)
+            return 2
+        try:
+            cells = [(cell, *_parse_trace_cell(cell)) for cell in args.cell]
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        args.out.mkdir(parents=True, exist_ok=True)
+        names = RANKED + DIAGNOSTIC
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = load_o0_library(build_o0_library(Path(tmp)))
+            for cell, scen_name, meas, mismatch in cells:
+                values = trace_case(lib, scenarios()[scen_name], meas, mismatch,
+                                    args.seed, names, args.dec)
+                path = args.out / f"{cell.replace('|', '_')}_seed{args.seed}.npz"
+                np.savez_compressed(path, candidates=np.asarray(names), **values)
+                print(path)
         return 0
 
     if args.cmd == "golden-write":
