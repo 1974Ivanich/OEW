@@ -298,10 +298,22 @@ def _write_frame(root, frame, channel, rows=5, header="t_s,volts,code"):
     return path
 
 
-def _write_capture(root, frames=("001",), rows=5):
+def _write_capture(root, frames=("001",), rows=5, dt=1e-6):
     for frame in frames:
         for channel in chk.CHANNELS:
             _write_frame(root, frame, channel, rows)
+    _write_report(root, frames, dt)
+
+
+def _write_report(root, frames=("001",), dt=1e-6, body=None):
+    """capture_report.json — источник frame_dt_s и списка кадров для analyze."""
+    if body is None:
+        body = {"schema": "sampling-qual-capture-v1", "phase": "DONE",
+                "verdict": "CAPTURED", "frame_dt_s": dt,
+                "frames": [{"index": int(frame)} for frame in frames]}
+    (root / "capture_report.json").write_text(
+        json.dumps(body), encoding="utf-8", newline="")
+    return root / "capture_report.json"
 
 
 def test_capture_gate_accepts_well_formed_frames(tmp_path):
@@ -345,3 +357,90 @@ def test_capture_gate_rejects_non_monotonic_time(tmp_path, capsys):
         encoding="utf-8", newline="")
     assert chk.check_capture(tmp_path) == 1
     assert "not strictly increasing" in capsys.readouterr().out
+
+
+# --- слепые зоны первого выпуска: нефинитные значения, диапазон code,
+# --- соответствие capture_report.json. Все — отказ, а не «структура сошлась».
+def test_capture_gate_rejects_missing_report(tmp_path, capsys):
+    """CSV на месте, capture_report.json нет — analyze не получит frame_dt_s."""
+    _write_capture(tmp_path)
+    (tmp_path / "capture_report.json").unlink()
+    assert chk.check_capture(tmp_path) == 1
+    assert "capture_report.json missing" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_report_without_finite_dt(tmp_path, capsys):
+    """frame_dt_s отсутствует / NaN / 0 — отказ по отчёту."""
+    _write_capture(tmp_path)
+    for bad in (None, float("nan"), 0.0, -1e-6):
+        body = {"schema": "sampling-qual-capture-v1", "frame_dt_s": bad,
+                "frames": [{"index": 1}]}
+        if bad is None:
+            body.pop("frame_dt_s")
+        _write_report(tmp_path, body=body)
+        assert chk.check_capture(tmp_path) == 1, bad
+    assert "frame_dt_s" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_report_frame_mismatch(tmp_path, capsys):
+    """Кадр есть в CSV, но не в отчёте (и наоборот) — отказ."""
+    _write_capture(tmp_path, frames=("001", "002"))
+    _write_report(tmp_path, frames=("001",))
+    assert chk.check_capture(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "frame_002: not listed" in out
+    _write_report(tmp_path, frames=("001", "002", "003"))
+    assert chk.check_capture(tmp_path) == 1
+    assert "frame 3 has no CSV files" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_time_step_vs_report(tmp_path, capsys):
+    """Шаг времени в CSV не совпадает с frame_dt_s отчёта — чужой отчёт."""
+    _write_capture(tmp_path, dt=1e-6)
+    _write_report(tmp_path, dt=1e-3)
+    assert chk.check_capture(tmp_path) == 1
+    assert "differs from capture_report frame_dt_s" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_non_finite_volts(tmp_path, capsys):
+    """NaN/inf в volts — отказ (иначе метрики кадра станут NaN молча)."""
+    _write_capture(tmp_path)
+    for bad in ("nan", "inf", "-inf"):
+        _write_frame(tmp_path, "001", "CH2")
+        (tmp_path / "frame_001_CH2.csv").write_text(
+            "t_s,volts,code\r\n0.000000000,1.0000,64\r\n"
+            f"0.000001000,{bad},65\r\n0.000002000,1.0200,66\r\n",
+            encoding="utf-8", newline="")
+        assert chk.check_capture(tmp_path) == 1, bad
+    assert "volts is not a finite number" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_non_finite_time(tmp_path, capsys):
+    """NaN в t_s — отказ (сравнение с NaN не ловит монотонность)."""
+    _write_capture(tmp_path)
+    (tmp_path / "frame_001_CH1.csv").write_text(
+        "t_s,volts,code\r\n0.000000000,1.0000,64\r\n"
+        "nan,1.0100,65\r\n0.000002000,1.0200,66\r\n",
+        encoding="utf-8", newline="")
+    assert chk.check_capture(tmp_path) == 1
+    assert "time is not a finite number" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_code_out_of_12bit_range(tmp_path, capsys):
+    """Код АЦП вне 0..4095 (12 бит) — отказ, включая отрицательный."""
+    _write_capture(tmp_path)
+    for bad in (4096, 99999, -1):
+        (tmp_path / "frame_001_CH3.csv").write_text(
+            "t_s,volts,code\r\n0.000000000,1.0000,64\r\n"
+            f"0.000001000,1.0100,{bad}\r\n0.000002000,1.0200,66\r\n",
+            encoding="utf-8", newline="")
+        assert chk.check_capture(tmp_path) == 1, bad
+    assert "outside 12-bit range" in capsys.readouterr().out
+
+
+def test_capture_gate_accepts_four_digit_frame_index(tmp_path):
+    """Продюсер пишет %03d: кадр 1000 обязан приниматься, а не «invalid»."""
+    frames = (f"{index:03d}" for index in range(1000, 1002))
+    _write_capture(tmp_path, frames=tuple(frames))
+    assert chk.check_capture(tmp_path) == 0
+
