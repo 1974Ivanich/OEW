@@ -892,6 +892,32 @@ class RunResult:
         return angle_error(self.theta_e, self.theta_hat[name])
 
 
+def _frame_inputs(plant: PmsmPlant, meas: MeasurementModel, rng: np.random.Generator,
+                  log: list[tuple[float, float]], k: int
+                  ) -> tuple[Truth, tuple[float, float], tuple[float, float]]:
+    tr = plant.truth()
+    i_ab = meas.sample(tr, rng)
+    return tr, i_ab, effective_voltage(log, k, plant.drive)
+
+
+def _controller_frame(plant: PmsmPlant, ctrl: DqCurrentController,
+                      log: list[tuple[float, float]], i_ab: tuple[float, float],
+                      theta_ctrl: float, omega_ctrl: float,
+                      ref_dq: tuple[float, float]) -> tuple[tuple[float, float], bool]:
+    drive = plant.drive
+    i_dq = park(*i_ab, theta_ctrl)
+    v_dq = ctrl.update(i_dq, ref_dq, omega_ctrl)
+    v_ab = inv_park(*v_dq, theta_ctrl + omega_ctrl * (drive.t_d + 0.5 * drive.ts))
+    clamped = math.hypot(*v_ab) > drive.v_max
+    log.append(plant.command(*v_ab))
+    plant.advance()
+    return i_dq, clamped
+
+
+def _metric_theta(tr: Truth) -> float:
+    return tr.theta_e
+
+
 def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                       observers: dict[str, Observer], frames: int,
                       iq_ref: Callable[[float], float] = lambda t: 0.0,
@@ -907,21 +933,191 @@ def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
     om_hat = {n: np.empty(frames) for n in observers}
     t_arr, th_arr, om_arr = np.empty(frames), np.empty(frames), np.empty(frames)
     for k in range(frames):
-        tr = plant.truth()
-        i_ab = meas.sample(tr, rng)
-        v_eff = effective_voltage(log, k, drive)
+        tr, i_ab, v_eff = _frame_inputs(plant, meas, rng, log, k)
         for name, obs in observers.items():
             out = obs.step(v_eff, i_ab, *own[name])
             own[name] = (out.theta_e, out.omega_e)
             th_hat[name][k], om_hat[name][k] = out.theta_e, out.omega_e
         t_arr[k], th_arr[k], om_arr[k] = tr.t, tr.theta_e, tr.omega_e
-        i_dq = park(*i_ab, tr.theta_e)
         iq = iq_cmd(tr) if iq_cmd is not None else iq_ref(tr.t)
-        v_dq = ctrl.update(i_dq, (0.0, iq), tr.omega_e)
-        v_ab = inv_park(*v_dq, tr.theta_e + tr.omega_e * (drive.t_d + 0.5 * drive.ts))
-        log.append(plant.command(*v_ab))
-        plant.advance()
+        _controller_frame(plant, ctrl, log, i_ab, tr.theta_e, tr.omega_e, (0.0, iq))
     return RunResult(t_arr, th_arr, om_arr, th_hat, om_hat)
+
+
+def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
+                   observer: Observer, frames: int, start: str,
+                   iq_ref: Callable[[float], float] | None = None,
+                   speed_ref: float | Callable[[float], float] | None = None,
+                   scenario: Scenario | None = None,
+                   ctrl_params: PmsmParams | None = None) -> dict[str, float | bool | int]:
+    """P0.5-B: FOC uses only θ̂/ω̂ in SL; the residual gate in TZ §7 is omitted
+    because residuals are not comparable across candidates."""
+    if start not in ("if", "enc"):
+        raise ValueError("start must be 'if' or 'enc'")
+    drive = plant.drive
+    rng = make_rng(seed)
+    ctrl = DqCurrentController(ctrl_params or plant.params, drive.ts)
+    log: list[tuple[float, float]] = []
+    own = (0.0, 0.0)
+    speed_pi: SpeedPi | None = None
+    speed_target = 0.5 * N_MAX if speed_ref is None else speed_ref
+    mode = start
+    gate_count = fallback_count = n_fallbacks = 0
+    t_switch = math.nan
+    e_theta_at_switch = math.nan
+    omega_if_at_switch = math.nan
+    first_switch_t = math.nan
+    omega_if = 0.0
+    theta_if = wrap_2pi(plant.theta0)
+    t_arr = np.empty(frames)
+    theta_true_arr, omega_true_arr = np.empty(frames), np.empty(frames)
+    theta_hat_arr, omega_hat_arr = np.empty(frames), np.empty(frames)
+    iq_true_arr, iq_ctrl_arr = np.empty(frames), np.empty(frames)
+    clamp_arr = np.zeros(frames, dtype=bool)
+
+    for k in range(frames):
+        tr, i_ab, v_eff = _frame_inputs(plant, meas, rng, log, k)
+        theta_true = _metric_theta(tr)
+        out = observer.step(v_eff, i_ab, *own)
+        own = (out.theta_e, out.omega_e)
+
+        switched_now = False
+        if mode == "if":
+            theta_ctrl, omega_ctrl = theta_if, omega_if
+            if (omega_if >= 0.75 * 132.0
+                    and abs(out.omega_e - omega_if) < 0.1 * omega_if):
+                gate_count += 1
+            else:
+                gate_count = 0
+            if gate_count >= 50:
+                mode = "sl"
+                switched_now = True
+        elif mode == "enc":
+            theta_ctrl, omega_ctrl = theta_true, tr.omega_e
+            if (tr.t >= 0.1
+                    and abs(wrap_pi(theta_true - out.theta_e)) < math.radians(10.0)
+                    and abs(out.omega_e - tr.omega_e) < 0.05 * abs(tr.omega_e) + 5.0):
+                gate_count += 1
+            else:
+                gate_count = 0
+            if gate_count >= 50:
+                mode = "sl"
+                switched_now = True
+
+        if switched_now:
+            if math.isnan(t_switch):
+                t_switch = first_switch_t = tr.t
+                e_theta_at_switch = abs(math.degrees(wrap_pi(theta_true - out.theta_e)))
+            if start == "if":
+                omega_if_at_switch = omega_if
+                speed_pi = SpeedPi(omega_if / plant.params.p, drive.ts)
+                speed_pi.integ = 5.0
+            gate_count = 0
+
+        if mode == "sl" and not switched_now:
+            if start == "if":
+                if out.omega_e < 0.6 * 132.0:
+                    fallback_count += 1
+                else:
+                    fallback_count = 0
+                if fallback_count >= 10:
+                    mode = "if"
+                    n_fallbacks += 1
+                    theta_if = wrap_2pi(out.theta_e)
+                    omega_if = max(out.omega_e, 0.0)
+                    fallback_count = gate_count = 0
+                    theta_ctrl, omega_ctrl = theta_if, omega_if
+                else:
+                    theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+            else:
+                if abs(wrap_pi(theta_true - out.theta_e)) > math.radians(30.0):
+                    fallback_count += 1
+                else:
+                    fallback_count = 0
+                if fallback_count >= 10:
+                    mode = "enc"
+                    n_fallbacks += 1
+                    fallback_count = gate_count = 0
+                    theta_ctrl, omega_ctrl = theta_true, tr.omega_e
+                else:
+                    theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+        elif mode == "sl":
+            theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+        elif mode == "enc":
+            theta_ctrl, omega_ctrl = theta_true, tr.omega_e
+        else:
+            theta_ctrl, omega_ctrl = theta_if, omega_if
+
+        if mode == "if":
+            ref_dq = (0.0, 5.0)
+        elif start == "if" and speed_pi is not None:
+            target = speed_target(tr.t) if callable(speed_target) else speed_target
+            elapsed = max(0.0, tr.t - first_switch_t)
+            reference = omega_if_at_switch / plant.params.p + (
+                target - omega_if_at_switch / plant.params.p) * min(1.0, elapsed / 0.5)
+            iq = speed_pi.update_speed(omega_ctrl / plant.params.p, reference)
+            ref_dq = (0.0, iq)
+        else:
+            ref_dq = (0.0, (iq_ref or (lambda _t: IQ_RUN))(tr.t))
+
+        i_dq, clamp_arr[k] = _controller_frame(
+            plant, ctrl, log, i_ab, theta_ctrl, omega_ctrl, ref_dq)
+        t_arr[k] = tr.t
+        theta_true_arr[k], omega_true_arr[k] = theta_true, tr.omega_e
+        theta_hat_arr[k], omega_hat_arr[k] = out.theta_e, out.omega_e
+        iq_true_arr[k], iq_ctrl_arr[k] = tr.i_q, i_dq[1]
+
+        if start == "if" and mode == "if":
+            theta_if = wrap_2pi(theta_if + omega_if * drive.ts)
+            omega_if = min(132.0, omega_if + 132.0 / 0.5 * drive.ts)
+
+    switched = not math.isnan(t_switch)
+    nan = math.nan
+    if switched:
+        e_theta = angle_error(theta_true_arr, theta_hat_arr)
+        if start == "if":
+            window = t_arr >= t_switch + 0.2
+        else:
+            window = t_arr >= t_switch + 0.1
+            if scenario is not None:
+                window &= t_arr >= scenario.t_win
+                window &= np.abs(omega_true_arr) >= plant.params.p * scenario.w_win
+        rms = float(np.degrees(np.sqrt(np.mean(e_theta[window] ** 2)))) if np.any(window) else nan
+        p95 = float(np.degrees(np.percentile(np.abs(e_theta[window]), 95))) if np.any(window) else nan
+        max_error = float(np.degrees(np.max(np.abs(e_theta[window])))) if np.any(window) else nan
+        omega_error = omega_hat_arr[window] - omega_true_arr[window]
+        rms_omega = float(np.sqrt(np.mean(omega_error ** 2))) if np.any(window) else nan
+        mean_iq_ctrl = float(np.mean(iq_ctrl_arr[window])) if np.any(window) else 0.0
+        kt = (float(np.mean(iq_true_arr[window])) / mean_iq_ctrl
+              if np.any(window) and abs(mean_iq_ctrl) > 1e-12 else nan)
+        clamp_fraction = float(np.mean(clamp_arr[window])) if np.any(window) else nan
+        post_switch = (t_arr >= t_switch) & (t_arr < t_switch + 0.05)
+        max_50ms = (float(np.degrees(np.max(np.abs(e_theta[post_switch])))
+                          if np.any(post_switch) else nan))
+        success = n_fallbacks == 0 and math.isfinite(rms) and rms <= 10.0
+        final_omega_m = float(plant.truth().omega_m)
+    else:
+        rms = p95 = max_error = rms_omega = kt = clamp_fraction = max_50ms = nan
+        success = False
+        final_omega_m = nan
+
+    return {
+        "switched": switched,
+        "t_switch": t_switch,
+        "n_fallbacks": n_fallbacks,
+        "e_theta_at_switch_deg": e_theta_at_switch,
+        "e_theta_max_50ms_deg": max_50ms,
+        "rms_e_theta_deg": rms,
+        "p95_e_theta_deg": p95,
+        "max_e_theta_deg": max_error,
+        "rms_e_omega_rad_s": rms_omega,
+        "K_T": kt,
+        "voltage_clamp_fraction": clamp_fraction,
+        "success": success,
+        "omega_if_at_switch": omega_if_at_switch,
+        "final_omega_m": final_omega_m,
+        "final_mode": mode,
+    }
 
 
 class ArticleObserverO2J:
@@ -1072,6 +1268,21 @@ def scenarios() -> dict[str, Scenario]:
     return out
 
 
+P0_5_B_MISMATCH_GRID = ((1.0, 1.0), (0.7, 0.7), (0.7, 1.3),
+                        (1.3, 0.7), (1.3, 1.3))
+
+
+def scenarios_b() -> dict[str, Scenario]:
+    base = scenarios()
+    out = {"S1": Scenario("S1", 2.0, 0.0, None, iq=_const(5.0))}
+    for name in ("S4", "S6", "S7", "S2-15", "S2-30"):
+        scenario = base[name]
+        out[f"{name}-B"] = Scenario(f"{name}-B", scenario.duration, scenario.t_win,
+                                    scenario.profile, scenario.iq, scenario.load,
+                                    scenario.w_win)
+    return out
+
+
 class SpeedPi:
     """ПИ скорости для S5 (вал свободен), по истинной скорости — P0.5-A."""
 
@@ -1082,6 +1293,13 @@ class SpeedPi:
 
     def __call__(self, tr: "Truth") -> float:
         e = self.ref - tr.omega_m
+        self.integ = min(self.iq_max, max(-self.iq_max, self.integ + self.ki * e * self.ts))
+        return min(self.iq_max, max(-self.iq_max, self.kp * e + self.integ))
+
+    def update_speed(self, omega_m: float, ref: float | None = None) -> float:
+        if ref is not None:
+            self.ref = ref
+        e = self.ref - omega_m
         self.integ = min(self.iq_max, max(-self.iq_max, self.integ + self.ki * e * self.ts))
         return min(self.iq_max, max(-self.iq_max, self.kp * e + self.integ))
 
@@ -1279,6 +1497,18 @@ def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, flo
     return cases
 
 
+def plan_b(seeds: int) -> list[tuple[str, tuple[float, float], int, str]]:
+    """P0.5-B: declared scenarios × five cells × model b × seeds × candidates."""
+    if seeds < 1:
+        raise ValueError("seeds must be >= 1")
+    candidates = RANKED + ("O0-R", "O2-J")
+    return [(scenario, mismatch, seed, candidate)
+            for scenario in scenarios_b()
+            for mismatch in P0_5_B_MISMATCH_GRID
+            for seed in range(1, seeds + 1)
+            for candidate in candidates]
+
+
 _WORKER_LIB: ctypes.CDLL | None = None
 
 
@@ -1292,6 +1522,26 @@ def _worker_run(case: tuple[str, str, tuple[float, float], int]):
     return case, run_case(_WORKER_LIB, scenarios()[scen], meas, mm, seed, RANKED + DIAGNOSTIC)
 
 
+def _worker_run_b(case: tuple[str, tuple[float, float], int, str]):
+    scen_name, mismatch, seed, candidate = case
+    scenario = scenarios_b()[scen_name]
+    params, drive = PmsmParams(), DriveConfig()
+    omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
+    plant = PmsmPlant(params, drive, omega_m0=omega_m0, theta0=theta0_for_seed(seed),
+                      load=scenario.load)
+    plant.speed_profile = scenario.profile
+    obs_params = params.scaled(r=mismatch[0], psi=mismatch[1])
+    observer = build_candidates(_WORKER_LIB, obs_params, drive, omega_m0,
+                                (candidate,))[candidate]
+    meas = MeasurementModel.mismatched()
+    result = run_sensorless(plant, meas, seed, observer,
+                            int(round(scenario.duration / drive.ts)),
+                            "if" if scen_name == "S1" else "enc",
+                            iq_ref=scenario.iq, scenario=scenario,
+                            ctrl_params=obs_params)
+    return case, result
+
+
 def run_plan(cases, lib_path: Path, workers: int = 1) -> dict:
     """Прогон плана; результат не зависит от числа процессов (сортировка по ключу)."""
     if workers <= 1:
@@ -1303,6 +1553,23 @@ def run_plan(cases, lib_path: Path, workers: int = 1) -> dict:
                                  initargs=(str(lib_path),)) as ex:
             res = list(ex.map(_worker_run, cases, chunksize=1))
     return {case_key(c): r for c, r in res}
+
+
+def case_key_b(case: tuple[str, tuple[float, float], int, str]) -> str:
+    scenario, (r, psi), seed, candidate = case
+    return f"{scenario}|b|R{r:.1f}|psi{psi:.1f}|seed{seed:02d}|{candidate}"
+
+
+def run_plan_b(cases, lib_path: Path, workers: int = 1) -> dict:
+    if workers <= 1:
+        _worker_init(str(lib_path))
+        results = [_worker_run_b(case) for case in cases]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(workers, initializer=_worker_init,
+                                 initargs=(str(lib_path),)) as pool:
+            results = list(pool.map(_worker_run_b, cases, chunksize=1))
+    return {case_key_b(case): result for case, result in results}
 
 
 def case_key(c) -> str:
@@ -1527,6 +1794,43 @@ def report_json(results: dict, seeds: int) -> str:
                       allow_nan=True) + "\n"
 
 
+def summarize_plan_b(results: dict, cases) -> dict:
+    summary = {}
+    for scenario in scenarios_b():
+        summary[scenario] = {}
+        for candidate in RANKED + ("O0-R", "O2-J"):
+            selected = [(case, results[case_key_b(case)]) for case in cases
+                        if case[0] == scenario and case[3] == candidate]
+            rms_values = [result["rms_e_theta_deg"] for _, result in selected
+                          if math.isfinite(result["rms_e_theta_deg"])]
+            by_cell: dict[str, list[float]] = {}
+            for case, result in selected:
+                cell = f"R{case[1][0]:.1f}|psi{case[1][1]:.1f}"
+                by_cell.setdefault(cell, []).append(result["rms_e_theta_deg"])
+            cell_medians = {
+                cell: float(np.median([v for v in values if math.isfinite(v)]))
+                if any(math.isfinite(v) for v in values) else math.nan
+                for cell, values in by_cell.items()
+            }
+            finite_cells = {cell: value for cell, value in cell_medians.items()
+                            if math.isfinite(value)}
+            worst_cell = max(finite_cells, key=finite_cells.get) if finite_cells else None
+            switches = [result["t_switch"] for case, result in selected
+                        if scenario == "S1" and math.isfinite(result["t_switch"])]
+            summary[scenario][candidate] = {
+                "success_count": sum(bool(result["success"]) for _, result in selected),
+                "total": len(selected),
+                "median_rms_e_theta_deg": float(np.median(rms_values))
+                if rms_values else math.nan,
+                "worst_cell": worst_cell,
+                "worst_cell_median_rms_e_theta_deg": (
+                    finite_cells[worst_cell] if worst_cell is not None else math.nan),
+                "median_t_switch_s": float(np.median(switches))
+                if switches else math.nan,
+            }
+    return summary
+
+
 def _parse_trace_cell(cell: str) -> tuple[str, str, tuple[float, float]]:
     parts = cell.split("|")
     if (len(parts) != 4 or not parts[2].startswith("R")
@@ -1571,6 +1875,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                    help="report.json с уже посчитанными прогонами (тот же план: сверяется plan_hash)")
     b.add_argument("--reuse-anyway", action="store_true",
                    help="принять чужие записи даже при несовпадении plan_hash (осознанно)")
+    bb = sub.add_parser("bench-b", help="прогон плана P0.5-B")
+    bb.add_argument("--seeds", type=int, default=5)
+    bb.add_argument("--workers", type=int, default=1)
+    bb.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
 
     if args.cmd == "bench":
@@ -1598,6 +1906,39 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"доля {v['capture_mean']:.2f}, медиана {v['J_inf_median_deg']:.1f}°, "
                   f"худшая {v['capture_worst_cell']}, v_min ±20 % = {v['min_speed_pct_20']}")
         print("ranking:", " > ".join(summ["ranking"]))
+        return 0
+
+    if args.cmd == "bench-b":
+        if args.seeds < 1 or args.workers < 1:
+            print("seeds and workers must be >= 1", file=sys.stderr)
+            return 2
+        cases = plan_b(args.seeds)
+        with tempfile.TemporaryDirectory() as tmp:
+            lib_path = build_o0_library(Path(tmp))
+            results = run_plan_b(cases, lib_path, args.workers)
+        summary = summarize_plan_b(results, cases)
+        document = {
+            "version": "P0.5-B",
+            "seeds": args.seeds,
+            "plan_count": len(cases),
+            "results": results,
+            "summary": summary,
+        }
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(document, sort_keys=True, indent=2,
+                                       allow_nan=True) + "\n", encoding="utf-8")
+        print("candidate scenario successes/total median_rms_deg worst_cell "
+              "worst_cell_median_rms_deg median_t_switch_s")
+        for candidate in RANKED + ("O0-R", "O2-J"):
+            for scenario in scenarios_b():
+                row = summary[scenario][candidate]
+                switch = (f"{row['median_t_switch_s']:.6f}"
+                          if math.isfinite(row["median_t_switch_s"]) else "-")
+                worst = row["worst_cell"] or "-"
+                print(f"{candidate:10s} {scenario:8s} "
+                      f"{row['success_count']}/{row['total']} "
+                      f"{row['median_rms_e_theta_deg']:.6f} {worst:16s} "
+                      f"{row['worst_cell_median_rms_e_theta_deg']:.6f} {switch}")
         return 0
 
     if args.cmd == "traces":

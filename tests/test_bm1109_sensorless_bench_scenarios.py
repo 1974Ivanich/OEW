@@ -48,6 +48,16 @@ def test_plan_is_declared_before_run():
     assert "O0-R" in sb.DIAGNOSTIC and "N1" in sb.DIAGNOSTIC
 
 
+@pytest.mark.implementation
+def test_plan_b_contains_declared_scenarios_cells_and_candidates():
+    cases = sb.plan_b(1)
+    assert len(cases) == 6 * 5 * 7
+    assert {case[0] for case in cases} == set(sb.scenarios_b())
+    assert {case[1] for case in cases} == set(sb.P0_5_B_MISMATCH_GRID)
+    assert {case[3] for case in cases} == set(sb.RANKED + ("O0-R", "O2-J"))
+    assert all(case[2] == 1 for case in cases)
+
+
 @pytest.mark.physics
 def test_dyno_profile_drives_true_speed():
     sc = sb.scenarios()["S3"]
