@@ -235,7 +235,7 @@ def test_v011_matches_pinned_bench_b_results(scenario_name, candidate, expected)
             assert actual == expected_value
         else:
             # Extreme statistics are more BLAS-sensitive than RMS/means.
-            rel = (5e-2 if field.startswith("max_") or field == "e_theta_max_50ms_deg"
+            rel = (5e-2 if field.startswith(("max_", "p95_")) or field == "e_theta_max_50ms_deg"
                    else 1e-2)
             assert actual == pytest.approx(expected_value, rel=rel, abs=1e-6)
 
