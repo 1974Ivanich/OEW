@@ -1365,6 +1365,7 @@ MISMATCH_GRID = tuple((r, psi) for r in (0.7, 1.0, 1.3) for psi in (0.7, 1.0, 1.
 # Declared 400 Hz f_slow alignment: scale only q_w for O2-4 and q_t for O2-5.
 O2_4_400_SCALE = 1.1e6
 O2_4_400_REACHABLE = False
+# Highest sample on one machine; at s = 1.1e6 f_slow is platform-dependent (≈99.8 Hz elsewhere).
 O2_4_400_MAX_F_SLOW_HZ = 141.53685700955032
 O2_5_400_SCALE = 1.0e8
 O2_5_400_REACHABLE = False
