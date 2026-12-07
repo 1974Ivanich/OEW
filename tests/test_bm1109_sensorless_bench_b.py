@@ -19,7 +19,8 @@ class _FrozenObserver:
         return sb.ObserverOutput(0.0, 0.0, 0.0)
 
 
-def _run_sensorless_test_case(name, start, observer_type=_OracleObserver):
+def _run_sensorless_test_case(name, start, observer_type=_OracleObserver,
+                              record_trace=False):
     scenario = sb.scenarios_b()[name]
     params, drive = sb.PmsmParams(), sb.DriveConfig()
     omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
@@ -30,7 +31,8 @@ def _run_sensorless_test_case(name, start, observer_type=_OracleObserver):
     result = sb.run_sensorless(
         plant, sb.MeasurementModel.mismatched(), 1, observer,
         int(round(scenario.duration / drive.ts)), start,
-        iq_ref=scenario.iq, scenario=scenario)
+        iq_ref=scenario.iq, scenario=scenario, record_trace=record_trace,
+        omega_m0=omega_m0)
     return result, plant
 
 
@@ -46,11 +48,17 @@ def test_sensorless_oracle_switches_on_s4_b():
 
 @pytest.mark.implementation
 def test_sensorless_oracle_s1_switches_and_reaches_speed_reference():
-    result, _ = _run_sensorless_test_case("S1", "if")
+    result, _ = _run_sensorless_test_case("S1", "if", record_trace=True)
     assert result["switched"]
     assert result["omega_if_at_switch"] >= 99.0
     assert result["n_fallbacks"] == 0
-    assert result["final_omega_m"] == pytest.approx(0.5 * sb.N_MAX, rel=0.05)
+    trace = result["trace_b"]
+    window_start = trace["t"][-1] - 0.3
+    omega_m = [trace["omega_e"][i] / sb.PmsmParams().p
+               for i, time_s in enumerate(trace["t"]) if time_s >= window_start]
+    target = 0.5 * sb.N_MAX
+    assert sum(omega_m) / len(omega_m) == pytest.approx(target, rel=0.05)
+    assert max(omega_m) - min(omega_m) < 0.05 * target
 
 
 @pytest.mark.implementation
@@ -113,3 +121,112 @@ def test_sensorless_sl_control_reads_true_angle_only_in_metric_logger(monkeypatc
         iq_ref=scenario.iq, scenario=scenario)
     assert result["switched"]
     assert result["n_fallbacks"] == 0
+
+
+@pytest.mark.implementation
+@pytest.mark.parametrize(("scenario_name", "candidate", "expected"), (
+    ("S1", "O2-5", {
+        "switched": True,
+        "t_switch": 0.43040000000028966,
+        "n_fallbacks": 0,
+        "e_theta_at_switch_deg": 10.73548519745212,
+        "e_theta_max_50ms_deg": 10.73548519745212,
+        "rms_e_theta_deg": 0.9318005177353258,
+        "p95_e_theta_deg": 1.6874517340193391,
+        "max_e_theta_deg": 2.5671590849218338,
+        "rms_e_omega_rad_s": 26.372802692856016,
+        "K_T": 0.9670873165951299,
+        "voltage_clamp_fraction": 0.0,
+        "success": True,
+        "omega_if_at_switch": 113.62560000000353,
+        "final_omega_m": 82.32998905279823,
+        "final_mode": "sl",
+    }),
+    ("S4-B", "O1a", {
+        "switched": True,
+        "t_switch": 0.10999999999999005,
+        "n_fallbacks": 0,
+        "e_theta_at_switch_deg": 0.47701060779774507,
+        "e_theta_max_50ms_deg": 0.8939761802096096,
+        "rms_e_theta_deg": 0.511568839235729,
+        "p95_e_theta_deg": 0.7822127234665177,
+        "max_e_theta_deg": 0.8511833002116597,
+        "rms_e_omega_rad_s": 2.083863341523984,
+        "K_T": 0.9999462817304321,
+        "voltage_clamp_fraction": 0.0,
+        "success": True,
+        "omega_if_at_switch": math.nan,
+        "final_omega_m": 165.0,
+        "final_mode": "sl",
+    }),
+))
+def test_v011_matches_pinned_bench_b_results(scenario_name, candidate, expected):
+    scenario = sb.scenarios_b()[scenario_name]
+    params, drive = sb.PmsmParams(), sb.DriveConfig()
+    omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
+    plant = sb.PmsmPlant(params, drive, omega_m0=omega_m0,
+                         theta0=sb.theta0_for_seed(1), load=scenario.load)
+    plant.speed_profile = scenario.profile
+    obs_params = params.scaled(r=1.0, psi=1.0)
+    observer = sb.build_candidates(None, obs_params, drive, omega_m0,
+                                   (candidate,))[candidate]
+    result = sb.run_sensorless(
+        plant, sb.MeasurementModel.mismatched(), 1, observer,
+        int(round(scenario.duration / drive.ts)),
+        "if" if scenario_name == "S1" else "enc",
+        iq_ref=scenario.iq, scenario=scenario, ctrl_params=obs_params,
+        transition="v011", omega_m0=omega_m0)
+    for field, expected_value in expected.items():
+        actual = result[field]
+        if isinstance(expected_value, float) and math.isnan(expected_value):
+            assert math.isnan(actual)
+        else:
+            assert actual == expected_value
+
+
+@pytest.mark.implementation
+def test_speed_filter_30_hz_time_constant():
+    ts = sb.DriveConfig().ts
+    filt = sb.SpeedFilter(0.0, ts)
+    tau = 1.0 / (2.0 * math.pi * 30.0)
+    frames = round(tau / ts)
+    for _ in range(frames):
+        value = filt.update(1.0)
+    assert value == pytest.approx(1.0 - math.exp(-1.0), abs=filt.alpha)
+
+
+@pytest.mark.implementation
+def test_v012_speed_pi_uses_declared_8_hz_crossover():
+    params = sb.PmsmParams()
+    omega_c = 2.0 * math.pi * 8.0
+    kt = 1.5 * params.p * params.psi_f
+    pi = sb._sensorless_speed_pi(params, sb.DriveConfig().ts, 0.0)
+    assert pi.kp == pytest.approx(omega_c * params.J / kt)
+    assert pi.ki == pytest.approx(pi.kp * omega_c / 5.0)
+
+
+@pytest.mark.implementation
+def test_current_controller_integrators_rotate_without_alpha_beta_step():
+    ctrl = sb.DqCurrentController(sb.PmsmParams(), sb.DriveConfig().ts)
+    ctrl.int_d, ctrl.int_q = 3.25, -7.5
+    theta_old, theta_new = 1.23, -0.47
+    before = sb.inv_park(ctrl.int_d, ctrl.int_q, theta_old)
+    sb._rotate_current_controller_integrators(ctrl, theta_old, theta_new)
+    after = sb.inv_park(ctrl.int_d, ctrl.int_q, theta_new)
+    assert after == pytest.approx(before, abs=1e-12)
+
+
+@pytest.mark.implementation
+def test_v012_oracle_s1_handoff_is_bumpless_and_ramps_id_reference():
+    result, _ = _run_sensorless_test_case("S1", "if", record_trace=True)
+    assert result["iq_step_at_switch_a"] < 0.5
+    snapshot = result["switch_snapshot"]
+    columns = result["switch_snapshot_columns"]
+    id0 = snapshot[5][columns.index("id_ctrl")]
+    trace = result["trace_b"]
+    target = result["t_switch"] + 0.025
+    idx_25ms = min(range(len(trace["t"])), key=lambda i: abs(trace["t"][i] - target))
+    assert trace["id_ref"][idx_25ms] == pytest.approx(id0 / 2.0, rel=0.05, abs=1e-3)
+    idx_55ms = min(range(len(trace["t"])),
+                   key=lambda i: abs(trace["t"][i] - (result["t_switch"] + 0.055)))
+    assert trace["id_ref"][idx_55ms] == 0.0

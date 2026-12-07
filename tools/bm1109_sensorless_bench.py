@@ -27,7 +27,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 # report.json побайтно воспроизводим только при однопоточном BLAS (порядок суммирования).
 for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -918,6 +918,33 @@ def _metric_theta(tr: Truth) -> float:
     return tr.theta_e
 
 
+TRACE_B_COLUMNS = (
+    "t", "mode", "theta_e", "omega_e", "theta_hat", "omega_hat", "omega_f",
+    "id_true", "iq_true", "id_ctrl", "iq_ctrl", "id_ref", "iq_ref",
+    "spd_integ", "spd_out", "e_theta_deg",
+)
+
+
+class SpeedFilter:
+    def __init__(self, omega0: float, ts: float, cutoff_hz: float = 30.0):
+        self.alpha = 1.0 - math.exp(-2.0 * math.pi * cutoff_hz * ts)
+        self.value = float(omega0)
+
+    def update(self, omega: float) -> float:
+        self.value += self.alpha * (omega - self.value)
+        return self.value
+
+
+def _rotate_current_controller_integrators(
+        ctrl: DqCurrentController, theta_old: float, theta_new: float) -> None:
+    angle = theta_old - theta_new
+    c, s = math.cos(angle), math.sin(angle)
+    ctrl.int_d, ctrl.int_q = (
+        c * ctrl.int_d - s * ctrl.int_q,
+        s * ctrl.int_d + c * ctrl.int_q,
+    )
+
+
 def run_observer_only(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                       observers: dict[str, Observer], frames: int,
                       iq_ref: Callable[[float], float] = lambda t: 0.0,
@@ -949,11 +976,15 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                    iq_ref: Callable[[float], float] | None = None,
                    speed_ref: float | Callable[[float], float] | None = None,
                    scenario: Scenario | None = None,
-                   ctrl_params: PmsmParams | None = None) -> dict[str, float | bool | int]:
-    """P0.5-B: FOC uses only θ̂/ω̂ in SL; the residual gate in TZ §7 is omitted
-    because residuals are not comparable across candidates."""
+                   ctrl_params: PmsmParams | None = None,
+                   transition: str = "v012", record_trace: bool = False,
+                   omega_m0: float | None = None) -> dict[str, Any]:
+    """P0.5-B v0.12: SL FOC uses θ̂ and filtered ω̂; the TZ §7 residual gate is
+    omitted because residuals are not comparable across candidates."""
     if start not in ("if", "enc"):
         raise ValueError("start must be 'if' or 'enc'")
+    if transition not in ("v011", "v012"):
+        raise ValueError("transition must be 'v011' or 'v012'")
     drive = plant.drive
     rng = make_rng(seed)
     ctrl = DqCurrentController(ctrl_params or plant.params, drive.ts)
@@ -967,25 +998,54 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
     e_theta_at_switch = math.nan
     omega_if_at_switch = math.nan
     first_switch_t = math.nan
+    speed_switch_t = math.nan
+    speed_reference_start = math.nan
+    id0_switch = 0.0
+    iq_step_at_switch = math.nan
+    switch_iq0 = math.nan
+    first_switch_k: int | None = None
     omega_if = 0.0
     theta_if = wrap_2pi(plant.theta0)
+    commanded_omega_m0 = omega_m0
+    if commanded_omega_m0 is None:
+        commanded_omega_m0 = (scenario.profile(0.0)
+                              if scenario is not None and scenario.profile is not None
+                              else 0.0)
+    omega_filter = SpeedFilter(plant.params.p * commanded_omega_m0, drive.ts)
     t_arr = np.empty(frames)
     theta_true_arr, omega_true_arr = np.empty(frames), np.empty(frames)
     theta_hat_arr, omega_hat_arr = np.empty(frames), np.empty(frames)
+    omega_f_arr = np.empty(frames)
+    omega_m_arr = np.empty(frames)
     iq_true_arr, iq_ctrl_arr = np.empty(frames), np.empty(frames)
     clamp_arr = np.zeros(frames, dtype=bool)
+    fallback_t: list[float] = []
+    fallback_omega_e: list[float] = []
+    trace_rows: list[list[float | str]] | None = [] if record_trace else None
+    snapshot_history: list[list[float | str]] = []
+    switch_snapshot: list[list[float | str]] = []
 
     for k in range(frames):
         tr, i_ab, v_eff = _frame_inputs(plant, meas, rng, log, k)
         theta_true = _metric_theta(tr)
         out = observer.step(v_eff, i_ab, *own)
         own = (out.theta_e, out.omega_e)
+        omega_f = omega_filter.update(out.omega_e)
+        omega_f_arr[k] = omega_f
+        mode_before = mode
+        if mode_before == "if":
+            theta_ctrl_old = theta_if
+        elif mode_before == "enc":
+            theta_ctrl_old = theta_true
+        else:
+            theta_ctrl_old = out.theta_e
 
         switched_now = False
         if mode == "if":
             theta_ctrl, omega_ctrl = theta_if, omega_if
+            gate_omega = out.omega_e if transition == "v011" else omega_f
             if (omega_if >= 0.75 * 132.0
-                    and abs(out.omega_e - omega_if) < 0.1 * omega_if):
+                    and abs(gate_omega - omega_if) < 0.1 * omega_if):
                 gate_count += 1
             else:
                 gate_count = 0
@@ -994,9 +1054,10 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                 switched_now = True
         elif mode == "enc":
             theta_ctrl, omega_ctrl = theta_true, tr.omega_e
+            gate_omega = out.omega_e if transition == "v011" else omega_f
             if (tr.t >= 0.1
                     and abs(wrap_pi(theta_true - out.theta_e)) < math.radians(10.0)
-                    and abs(out.omega_e - tr.omega_e) < 0.05 * abs(tr.omega_e) + 5.0):
+                    and abs(gate_omega - tr.omega_e) < 0.05 * abs(tr.omega_e) + 5.0):
                 gate_count += 1
             else:
                 gate_count = 0
@@ -1005,30 +1066,49 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                 switched_now = True
 
         if switched_now:
-            if math.isnan(t_switch):
+            first_switch = math.isnan(t_switch)
+            switch_idq0 = park(*i_ab, out.theta_e)
+            if first_switch:
                 t_switch = first_switch_t = tr.t
                 e_theta_at_switch = abs(math.degrees(wrap_pi(theta_true - out.theta_e)))
+                switch_iq0 = switch_idq0[1]
             if start == "if":
                 omega_if_at_switch = omega_if
-                speed_pi = SpeedPi(omega_if / plant.params.p, drive.ts)
-                speed_pi.integ = 5.0
+                if transition == "v011":
+                    speed_pi = SpeedPi(omega_if / plant.params.p, drive.ts)
+                    speed_pi.integ = 5.0
+                else:
+                    speed_reference_start = omega_f / plant.params.p
+                    speed_switch_t = tr.t
+                    id0_switch = switch_idq0[0]
+                    speed_pi = _sensorless_speed_pi(
+                        ctrl_params or plant.params, drive.ts, speed_reference_start)
+                    e_omega = speed_reference_start - omega_f / plant.params.p
+                    speed_pi.integ = min(
+                        speed_pi.iq_max,
+                        max(-speed_pi.iq_max, switch_idq0[1] - speed_pi.kp * e_omega),
+                    )
             gate_count = 0
 
         if mode == "sl" and not switched_now:
             if start == "if":
-                if out.omega_e < 0.6 * 132.0:
+                fallback_speed = out.omega_e if transition == "v011" else omega_f
+                if fallback_speed < 0.6 * 132.0:
                     fallback_count += 1
                 else:
                     fallback_count = 0
                 if fallback_count >= 10:
                     mode = "if"
                     n_fallbacks += 1
+                    fallback_t.append(tr.t)
+                    fallback_omega_e.append(tr.omega_e)
                     theta_if = wrap_2pi(out.theta_e)
-                    omega_if = max(out.omega_e, 0.0)
+                    omega_if = max(fallback_speed, 0.0)
                     fallback_count = gate_count = 0
                     theta_ctrl, omega_ctrl = theta_if, omega_if
                 else:
-                    theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+                    theta_ctrl = out.theta_e
+                    omega_ctrl = out.omega_e if transition == "v011" else omega_f
             else:
                 if abs(wrap_pi(theta_true - out.theta_e)) > math.radians(30.0):
                     fallback_count += 1
@@ -1040,32 +1120,71 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
                     fallback_count = gate_count = 0
                     theta_ctrl, omega_ctrl = theta_true, tr.omega_e
                 else:
-                    theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+                    theta_ctrl = out.theta_e
+                    omega_ctrl = out.omega_e if transition == "v011" else omega_f
         elif mode == "sl":
-            theta_ctrl, omega_ctrl = out.theta_e, out.omega_e
+            theta_ctrl = out.theta_e
+            omega_ctrl = out.omega_e if transition == "v011" else omega_f
         elif mode == "enc":
             theta_ctrl, omega_ctrl = theta_true, tr.omega_e
         else:
             theta_ctrl, omega_ctrl = theta_if, omega_if
 
+        if transition == "v012" and mode != mode_before:
+            _rotate_current_controller_integrators(ctrl, theta_ctrl_old, theta_ctrl)
+
+        id_ref = 0.0
+        spd_out = math.nan
         if mode == "if":
             ref_dq = (0.0, 5.0)
         elif start == "if" and speed_pi is not None:
-            target = speed_target(tr.t) if callable(speed_target) else speed_target
-            elapsed = max(0.0, tr.t - first_switch_t)
-            reference = omega_if_at_switch / plant.params.p + (
-                target - omega_if_at_switch / plant.params.p) * min(1.0, elapsed / 0.5)
-            iq = speed_pi.update_speed(omega_ctrl / plant.params.p, reference)
-            ref_dq = (0.0, iq)
+            if transition == "v011":
+                target = speed_target(tr.t) if callable(speed_target) else speed_target
+                elapsed = max(0.0, tr.t - first_switch_t)
+                reference = omega_if_at_switch / plant.params.p + (
+                    target - omega_if_at_switch / plant.params.p) * min(1.0, elapsed / 0.5)
+                iq = speed_pi.update_speed(omega_ctrl / plant.params.p, reference)
+            else:
+                target = speed_target(tr.t) if callable(speed_target) else speed_target
+                elapsed = max(0.0, tr.t - speed_switch_t)
+                reference = speed_reference_start + (
+                    target - speed_reference_start) * min(1.0, elapsed / 0.5)
+                omega_feedback = omega_f / plant.params.p
+                iq = speed_pi.update_speed(omega_feedback, reference)
+                id_ref = id0_switch * max(0.0, 1.0 - elapsed / 0.05)
+            spd_out = iq
+            ref_dq = (id_ref, iq)
         else:
             ref_dq = (0.0, (iq_ref or (lambda _t: IQ_RUN))(tr.t))
 
+        if switched_now and first_switch:
+            iq_step_at_switch = abs(ref_dq[1] - switch_iq0)
         i_dq, clamp_arr[k] = _controller_frame(
             plant, ctrl, log, i_ab, theta_ctrl, omega_ctrl, ref_dq)
         t_arr[k] = tr.t
         theta_true_arr[k], omega_true_arr[k] = theta_true, tr.omega_e
         theta_hat_arr[k], omega_hat_arr[k] = out.theta_e, out.omega_e
+        omega_m_arr[k] = tr.omega_m
         iq_true_arr[k], iq_ctrl_arr[k] = tr.i_q, i_dq[1]
+
+        trace_row: list[float | str] = [
+            tr.t, mode, theta_true, tr.omega_e, out.theta_e, out.omega_e, omega_f,
+            tr.i_d, tr.i_q, i_dq[0], i_dq[1], ref_dq[0], ref_dq[1],
+            speed_pi.integ if speed_pi is not None else math.nan, spd_out,
+            math.degrees(wrap_pi(theta_true - out.theta_e)),
+        ]
+        if trace_rows is not None:
+            trace_rows.append(trace_row)
+        if first_switch_k is None:
+            if switched_now:
+                first_switch_k = k
+                switch_snapshot = snapshot_history + [trace_row]
+            else:
+                snapshot_history.append(trace_row)
+                if len(snapshot_history) > 5:
+                    del snapshot_history[0]
+        elif k <= first_switch_k + 25:
+            switch_snapshot.append(trace_row)
 
         if start == "if" and mode == "if":
             theta_if = wrap_2pi(theta_if + omega_if * drive.ts)
@@ -1087,6 +1206,9 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         max_error = float(np.degrees(np.max(np.abs(e_theta[window])))) if np.any(window) else nan
         omega_error = omega_hat_arr[window] - omega_true_arr[window]
         rms_omega = float(np.sqrt(np.mean(omega_error ** 2))) if np.any(window) else nan
+        sigma_omega_hat = float(np.std(omega_error)) if np.any(window) else nan
+        sigma_omega_f = (float(np.std(omega_f_arr[window] - omega_true_arr[window]))
+                         if np.any(window) else nan)
         mean_iq_ctrl = float(np.mean(iq_ctrl_arr[window])) if np.any(window) else 0.0
         kt = (float(np.mean(iq_true_arr[window])) / mean_iq_ctrl
               if np.any(window) and abs(mean_iq_ctrl) > 1e-12 else nan)
@@ -1098,10 +1220,13 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         final_omega_m = float(plant.truth().omega_m)
     else:
         rms = p95 = max_error = rms_omega = kt = clamp_fraction = max_50ms = nan
+        sigma_omega_hat = sigma_omega_f = nan
         success = False
         final_omega_m = nan
 
-    return {
+    omega_m_window = t_arr >= t_arr[-1] - 0.3 if frames else np.zeros(0, dtype=bool)
+    omega_m_p2p = float(np.ptp(omega_m_arr[omega_m_window])) if np.any(omega_m_window) else nan
+    result: dict[str, Any] = {
         "switched": switched,
         "t_switch": t_switch,
         "n_fallbacks": n_fallbacks,
@@ -1117,7 +1242,22 @@ def run_sensorless(plant: PmsmPlant, meas: MeasurementModel, seed: int,
         "omega_if_at_switch": omega_if_at_switch,
         "final_omega_m": final_omega_m,
         "final_mode": mode,
+        "iq_step_at_switch_a": iq_step_at_switch,
+        "sigma_omega_hat": sigma_omega_hat,
+        "sigma_omega_f": sigma_omega_f,
+        "omega_m_p2p_last_0_3s": omega_m_p2p,
+        "fallback_t": fallback_t,
+        "fallback_omega_e": fallback_omega_e,
+        "switch_snapshot_columns": list(TRACE_B_COLUMNS),
+        "switch_snapshot": switch_snapshot,
     }
+    if trace_rows is not None:
+        result["trace_b"] = {
+            column: np.asarray([row[i] for row in trace_rows],
+                               dtype=str if column == "mode" else float)
+            for i, column in enumerate(TRACE_B_COLUMNS)
+        }
+    return result
 
 
 class ArticleObserverO2J:
@@ -1302,6 +1442,15 @@ class SpeedPi:
         e = self.ref - omega_m
         self.integ = min(self.iq_max, max(-self.iq_max, self.integ + self.ki * e * self.ts))
         return min(self.iq_max, max(-self.iq_max, self.kp * e + self.integ))
+
+
+def _sensorless_speed_pi(params: PmsmParams, ts: float, ref: float) -> SpeedPi:
+    """P0.5-B v0.12 uses an 8 Hz speed-loop crossover and a PI zero at ωc/5."""
+    omega_c = 2.0 * math.pi * 8.0
+    kt = 1.5 * params.p * params.psi_f
+    kp = omega_c * params.J / kt
+    ki = kp * omega_c / 5.0
+    return SpeedPi(ref, ts, kp=kp, ki=ki)
 
 
 def theta0_for_seed(seed: int) -> float:
@@ -1510,11 +1659,13 @@ def plan_b(seeds: int) -> list[tuple[str, tuple[float, float], int, str]]:
 
 
 _WORKER_LIB: ctypes.CDLL | None = None
+_WORKER_TRANSITION = "v012"
 
 
-def _worker_init(lib_path: str) -> None:
-    global _WORKER_LIB
+def _worker_init(lib_path: str, transition: str = "v012") -> None:
+    global _WORKER_LIB, _WORKER_TRANSITION
     _WORKER_LIB = load_o0_library(Path(lib_path))
+    _WORKER_TRANSITION = transition
 
 
 def _worker_run(case: tuple[str, str, tuple[float, float], int]):
@@ -1538,7 +1689,8 @@ def _worker_run_b(case: tuple[str, tuple[float, float], int, str]):
                             int(round(scenario.duration / drive.ts)),
                             "if" if scen_name == "S1" else "enc",
                             iq_ref=scenario.iq, scenario=scenario,
-                            ctrl_params=obs_params)
+                            ctrl_params=obs_params, transition=_WORKER_TRANSITION,
+                            omega_m0=omega_m0)
     return case, result
 
 
@@ -1560,14 +1712,15 @@ def case_key_b(case: tuple[str, tuple[float, float], int, str]) -> str:
     return f"{scenario}|b|R{r:.1f}|psi{psi:.1f}|seed{seed:02d}|{candidate}"
 
 
-def run_plan_b(cases, lib_path: Path, workers: int = 1) -> dict:
+def run_plan_b(cases, lib_path: Path, workers: int = 1,
+               transition: str = "v012") -> dict:
     if workers <= 1:
-        _worker_init(str(lib_path))
+        _worker_init(str(lib_path), transition)
         results = [_worker_run_b(case) for case in cases]
     else:
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(workers, initializer=_worker_init,
-                                 initargs=(str(lib_path),)) as pool:
+                                 initargs=(str(lib_path), transition)) as pool:
             results = list(pool.map(_worker_run_b, cases, chunksize=1))
     return {case_key_b(case): result for case, result in results}
 
@@ -1817,6 +1970,15 @@ def summarize_plan_b(results: dict, cases) -> dict:
             worst_cell = max(finite_cells, key=finite_cells.get) if finite_cells else None
             switches = [result["t_switch"] for case, result in selected
                         if scenario == "S1" and math.isfinite(result["t_switch"])]
+            iq_steps = [result["iq_step_at_switch_a"] for _, result in selected
+                        if math.isfinite(result["iq_step_at_switch_a"])]
+            sigma_hat = [result["sigma_omega_hat"] for _, result in selected
+                         if math.isfinite(result["sigma_omega_hat"])]
+            sigma_f = [result["sigma_omega_f"] for _, result in selected
+                       if math.isfinite(result["sigma_omega_f"])]
+            fallbacks = [result["n_fallbacks"] for _, result in selected]
+            omega_m_p2p = [result["omega_m_p2p_last_0_3s"] for _, result in selected
+                           if math.isfinite(result["omega_m_p2p_last_0_3s"])]
             summary[scenario][candidate] = {
                 "success_count": sum(bool(result["success"]) for _, result in selected),
                 "total": len(selected),
@@ -1827,6 +1989,16 @@ def summarize_plan_b(results: dict, cases) -> dict:
                     finite_cells[worst_cell] if worst_cell is not None else math.nan),
                 "median_t_switch_s": float(np.median(switches))
                 if switches else math.nan,
+                "median_iq_step_at_switch_a": float(np.median(iq_steps))
+                if iq_steps else math.nan,
+                "median_sigma_omega_hat": float(np.median(sigma_hat))
+                if sigma_hat else math.nan,
+                "median_sigma_omega_f": float(np.median(sigma_f))
+                if sigma_f else math.nan,
+                "median_n_fallbacks": float(np.median(fallbacks))
+                if fallbacks else math.nan,
+                "median_omega_m_p2p_last_0_3s": float(np.median(omega_m_p2p))
+                if omega_m_p2p else math.nan,
             }
     return summary
 
@@ -1878,7 +2050,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     bb = sub.add_parser("bench-b", help="прогон плана P0.5-B")
     bb.add_argument("--seeds", type=int, default=5)
     bb.add_argument("--workers", type=int, default=1)
+    bb.add_argument("--transition", choices=("v011", "v012"), default="v012")
     bb.add_argument("--out", type=Path, required=True)
+    tb = sub.add_parser("trace-b", help="сохранить полную трассу P0.5-B")
+    tb.add_argument("--scenario", required=True)
+    tb.add_argument("--cell", required=True, help="ячейка R1.0|psi1.0")
+    tb.add_argument("--seed", type=int, required=True)
+    tb.add_argument("--candidates", required=True)
+    tb.add_argument("--transition", choices=("v011", "v012"), default="v012")
+    tb.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
 
     if args.cmd == "bench":
@@ -1915,10 +2095,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         cases = plan_b(args.seeds)
         with tempfile.TemporaryDirectory() as tmp:
             lib_path = build_o0_library(Path(tmp))
-            results = run_plan_b(cases, lib_path, args.workers)
+            results = run_plan_b(cases, lib_path, args.workers, args.transition)
         summary = summarize_plan_b(results, cases)
         document = {
             "version": "P0.5-B",
+            "transition": args.transition,
             "seeds": args.seeds,
             "plan_count": len(cases),
             "results": results,
@@ -1928,7 +2109,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.out.write_text(json.dumps(document, sort_keys=True, indent=2,
                                        allow_nan=True) + "\n", encoding="utf-8")
         print("candidate scenario successes/total median_rms_deg worst_cell "
-              "worst_cell_median_rms_deg median_t_switch_s")
+              "worst_cell_median_rms_deg median_t_switch_s median_iq_step_at_switch_a "
+              "median_sigma_omega_hat median_sigma_omega_f median_n_fallbacks "
+              "median_omega_m_p2p_last_0_3s")
         for candidate in RANKED + ("O0-R", "O2-J"):
             for scenario in scenarios_b():
                 row = summary[scenario][candidate]
@@ -1938,7 +2121,60 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{candidate:10s} {scenario:8s} "
                       f"{row['success_count']}/{row['total']} "
                       f"{row['median_rms_e_theta_deg']:.6f} {worst:16s} "
-                      f"{row['worst_cell_median_rms_e_theta_deg']:.6f} {switch}")
+                      f"{row['worst_cell_median_rms_e_theta_deg']:.6f} {switch} "
+                      f"{row['median_iq_step_at_switch_a']:.6f} "
+                      f"{row['median_sigma_omega_hat']:.6f} "
+                      f"{row['median_sigma_omega_f']:.6f} "
+                      f"{row['median_n_fallbacks']:.6f} "
+                      f"{row['median_omega_m_p2p_last_0_3s']:.6f}")
+        return 0
+
+    if args.cmd == "trace-b":
+        scenario_map = scenarios_b()
+        if args.scenario not in scenario_map or args.seed < 1:
+            print("invalid scenario or seed", file=sys.stderr)
+            return 2
+        try:
+            cell_parts = args.cell.split("|")
+            if (len(cell_parts) != 2 or not cell_parts[0].startswith("R")
+                    or not cell_parts[1].startswith("psi")):
+                raise ValueError
+            mismatch = float(cell_parts[0][1:]), float(cell_parts[1][3:])
+        except ValueError:
+            print("cell must be R<r>|psi<psi>", file=sys.stderr)
+            return 2
+        if mismatch not in P0_5_B_MISMATCH_GRID:
+            print("cell is not in the P0.5-B mismatch grid", file=sys.stderr)
+            return 2
+        candidates = tuple(name.strip() for name in args.candidates.split(",") if name.strip())
+        allowed = RANKED + ("O0-R", "O2-J")
+        if not candidates or any(name not in allowed for name in candidates):
+            print("invalid P0.5-B candidate", file=sys.stderr)
+            return 2
+        scenario = scenario_map[args.scenario]
+        params, drive = PmsmParams(), DriveConfig()
+        omega_m0 = scenario.profile(0.0) if scenario.profile is not None else 0.0
+        obs_params = params.scaled(r=mismatch[0], psi=mismatch[1])
+        args.out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = load_o0_library(build_o0_library(Path(tmp)))
+            for candidate in candidates:
+                plant = PmsmPlant(
+                    params, drive, omega_m0=omega_m0, theta0=theta0_for_seed(args.seed),
+                    load=scenario.load)
+                plant.speed_profile = scenario.profile
+                observer = build_candidates(lib, obs_params, drive, omega_m0,
+                                            (candidate,))[candidate]
+                result = run_sensorless(
+                    plant, MeasurementModel.mismatched(), args.seed, observer,
+                    int(round(scenario.duration / drive.ts)),
+                    "if" if args.scenario == "S1" else "enc",
+                    iq_ref=scenario.iq, scenario=scenario, ctrl_params=obs_params,
+                    transition=args.transition, record_trace=True, omega_m0=omega_m0)
+                path = (args.out /
+                        f"{args.scenario}_{args.cell.replace('|', '_')}_seed{args.seed}_{candidate}.npz")
+                np.savez_compressed(path, **result["trace_b"])
+                print(path)
         return 0
 
     if args.cmd == "traces":
