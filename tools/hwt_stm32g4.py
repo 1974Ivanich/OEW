@@ -152,6 +152,10 @@ ENC_ERROR_NONE = 0
 # tests/autotune_params_layout_test.c (_Static_assert на offsetof), а их
 # равенство этому модулю проверяет pytest.
 AT_MOTOR_PARAM_OFFSETS = {
+    "Rs_mOhm": 0,        # int32, первое поле структуры
+    "Ls_uH": 4,          # int32, применённая Ls (зеркало motor_L_uH)
+    "Rr_mOhm": 8,        # int32, параметр АД: вход формулы Lσ
+    "Lm_uH": 12,         # int32, параметр АД: вход формулы Lσ
     "Tr_rotor_us": 16,   # int32, после Rs(0)/Ls(4)/Rr(8)/Lm(12)
     "pole_pairs": 28,    # uint8 (3 байта выравнивания до J_kg_m2_x1e6 @32)
     "measured_mask": 36,  # uint32 (биты AT_VALID_*), после J_kg_m2_x1e6 @32

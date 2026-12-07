@@ -28,12 +28,18 @@
     "fault": 0,
     "fault_reason": 0,
     "pole_pairs": 3,
-    "enc_error": 0
+    "enc_error": 0,
+    "motor_L_uH": 100,
+    "motor_R_mOhm": 13000,
+    "foc_lsigma_uH": 100
   },
   "field": {
     "g_motor_params.pole_pairs": 3,
     "g_motor_params.Tr_rotor_us": 1000,
-    "g_motor_params.measured_mask": 16
+    "g_motor_params.measured_mask": 16,
+    "g_motor_params.Ls_uH": 0,
+    "g_motor_params.Rr_mOhm": 0,
+    "g_motor_params.Lm_uH": 0
   },
   "expr": {
     "$pc": "0x0800963C",

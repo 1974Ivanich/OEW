@@ -49,6 +49,18 @@
  * превращается в мусор (та же причина, по которой hwt.py и hwt_backup.py
  * печатают с errors="replace"). Русское объяснение — в комментарии выше, где
  * кодировка ни при чём: комментарии не печатаются. */
+_Static_assert(offsetof(MotorParams, Rs_mOhm) == 0,
+               "Rs_mOhm moved: update AT_MOTOR_PARAM_OFFSETS in "
+               "tools/hwt_stm32g4.py to the same number");
+_Static_assert(offsetof(MotorParams, Ls_uH) == 4,
+               "Ls_uH moved: update AT_MOTOR_PARAM_OFFSETS in "
+               "tools/hwt_stm32g4.py to the same number");
+_Static_assert(offsetof(MotorParams, Rr_mOhm) == 8,
+               "Rr_mOhm moved: update AT_MOTOR_PARAM_OFFSETS in "
+               "tools/hwt_stm32g4.py to the same number");
+_Static_assert(offsetof(MotorParams, Lm_uH) == 12,
+               "Lm_uH moved: update AT_MOTOR_PARAM_OFFSETS in "
+               "tools/hwt_stm32g4.py to the same number");
 _Static_assert(offsetof(MotorParams, Tr_rotor_us) == 16,
                "Tr_rotor_us moved: update AT_MOTOR_PARAM_OFFSETS in "
                "tools/hwt_stm32g4.py to the same number");

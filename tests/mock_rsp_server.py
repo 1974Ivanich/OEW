@@ -245,7 +245,12 @@ def static_scenario_values() -> Dict[str, int]:
     """
     return {"fault": 0, "fault_reason": 0,
             "pole_pairs": hwt_stm32g4.FOC_POLE_PAIRS_NAMEPLATE,
-            "enc_error": hwt_stm32g4.ENC_ERROR_NONE}
+            "enc_error": hwt_stm32g4.ENC_ERROR_NONE,
+            # Lσ-сценарий (§5.6 ТЗ slip-PM-off): применённая Ls/Rs и то, что
+            # ушло в observer. Дефолт 100 мкГн = mp=/автопани не было, тогда
+            # формула АД уходит в минус и работает clamp Lσ = Ls.
+            "motor_L_uH": 100, "motor_R_mOhm": 13000,
+            "foc_lsigma_uH": 100}
 
 
 def static_motor_param_fields() -> Dict[str, int]:
@@ -260,7 +265,11 @@ def static_motor_param_fields() -> Dict[str, int]:
                 hwt_stm32g4.FOC_SLIP_POLICY_MIN_TR_US,
             # Исправное состояние: Tr получен ЗАМЕРОМ (AT_VALID_TR без бита
             # ручного ввода) — иначе сценарий видел бы закрытый прямой старт.
-            "g_motor_params.measured_mask": hwt_stm32g4.AT_VALID_TR}
+            "g_motor_params.measured_mask": hwt_stm32g4.AT_VALID_TR,
+            # Параметры АД не загружены: Rr/Lm = 0, поэтому Lσ = Ls (§5.6 ТЗ).
+            "g_motor_params.Ls_uH": 0,
+            "g_motor_params.Rr_mOhm": 0,
+            "g_motor_params.Lm_uH": 0}
 
 
 def quiet_register_values() -> Dict[str, int]:

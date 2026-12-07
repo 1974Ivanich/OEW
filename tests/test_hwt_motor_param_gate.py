@@ -164,10 +164,17 @@ def test_sim_fixture_declares_the_same_expectations():
 
     scenario = (ROOT / "tests" / "target" /
                 "hw_motor_params.py").read_text(encoding="utf-8")
+    lsigma = (ROOT / "tests" / "target" /
+              "hw_lsigma_params.py").read_text(encoding="utf-8")
     for field in AT_MOTOR_PARAM_OFFSETS:
-        assert f'AT_MOTOR_PARAM_OFFSETS["{field}"]' in scenario, (
+        assert (f'AT_MOTOR_PARAM_OFFSETS["{field}"]' in scenario
+                or f'AT_MOTOR_PARAM_OFFSETS["{field}"]' in lsigma), (
             f"сценарий должен брать смещение {field} из сверенного модуля, а не "
             "числом по месту")
+    for field in ("Ls_uH", "Rr_mOhm", "Lm_uH"):
+        assert f'AT_MOTOR_PARAM_OFFSETS["{field}"]' in lsigma, (
+            f"поле {field} — вход формулы Lσ, его обязан читать "
+            "hw_lsigma_params.py, а не сценарий пар полюсов")
 
 
 def test_mock_healthy_target_declares_the_same_expectations():
