@@ -52,25 +52,28 @@ def write_stand(tmp_path: Path, **probe) -> Path:
     return cfg
 
 
-def test_full_pipeline_keeps_other_cases_pass_and_reports_cordic_gate(
+def test_full_pipeline_keeps_other_cases_pass_and_skips_unconfigured_cordic(
         tmp_path: Path) -> None:
     # DDTT-6.4-8: возврат цели в работу попадает в отчёт
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE))) as srv:
         res = run_hwt("--config", str(write_stand(tmp_path)), "run",
                       "--connect", f"127.0.0.1:{srv.port}", "--out", str(out))
-    assert res.returncode == 2, res.stdout + res.stderr
+    assert res.returncode == 0, res.stdout + res.stderr
     report = latest_result(out)
-    assert report["verdict"] == "ERROR"
+    assert report["verdict"] == "NOT_EVALUATED"
     ids = {c["id"]: c["verdict"] for c in report["cases"]}
     assert ids.get("HWT_IMAGE") == "PASS"
     assert ids.get("HWT_TARGET_IDENTITY") == "PASS"
-    assert ids.get("HW_CORDIC_TRACE") == "ERROR"
+    assert ids.get("HW_CORDIC_TRACE") == "NOT_EVALUATED"
     assert ids.get("HW_ALIVE") == "PASS"
     assert ids.get("HW_LOOP_PROGRESS") == "PASS"
     assert ids.get("HW_SAFETY_IDLE") == "PASS"
     assert ids.get("HW_MOTOR_PAIRS") == "PASS"
     assert ids.get("HW_START_PATH_READY") == "PASS"
+    cordic = next(c for c in report["cases"] if c["id"] == "HW_CORDIC_TRACE")
+    assert any("requires safety.no_hv_confirmed=true and "
+               "safety.allow_injections=true" in note for note in cordic["notes"])
     assert report["recovery"]["ok"] is True
 
 
@@ -103,7 +106,7 @@ def test_wrong_device_is_denied_by_policy(tmp_path: Path) -> None:
     assert "HW_ALIVE" not in ids
 
 
-def test_wrong_device_with_warn_policy_continues_with_cordic_gate_error(
+def test_wrong_device_with_warn_policy_continues_and_skips_cordic(
         tmp_path: Path) -> None:
     out = tmp_path / "hwt"
     with MockRspServer(make_target(str(FIRMWARE), device_id=0x999)) as srv:
@@ -111,12 +114,12 @@ def test_wrong_device_with_warn_policy_continues_with_cordic_gate_error(
                                                   policy="warn")),
                       "run", "--connect", f"127.0.0.1:{srv.port}",
                       "--out", str(out))
-    assert res.returncode == 2, res.stdout + res.stderr
+    assert res.returncode == 0, res.stdout + res.stderr
     report = latest_result(out)
-    assert report["verdict"] == "ERROR"
+    assert report["verdict"] == "NOT_EVALUATED"
     ids = {c["id"]: c["verdict"] for c in report["cases"]}
     assert ids["HWT_TARGET_IDENTITY"] == "PASS"
-    assert ids["HW_CORDIC_TRACE"] == "ERROR"
+    assert ids["HW_CORDIC_TRACE"] == "NOT_EVALUATED"
     assert "HW_ALIVE" in ids
 
 

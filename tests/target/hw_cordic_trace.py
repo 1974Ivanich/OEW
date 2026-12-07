@@ -97,12 +97,11 @@ def hw_cordic_trace(t):
     if t.is_simulated:
         t.not_evaluated("CORDIC is not emulated in sim")
         return
-    if not t.no_hv_confirmed:
-        raise TargetError(
-            "HW_CORDIC_TRACE: ERROR unless stand safety.no_hv_confirmed=true")
-    if not t.allow_injections:
-        raise TargetError(
-            "HW_CORDIC_TRACE: ERROR unless stand safety.allow_injections=true")
+    if not t.no_hv_confirmed or not t.allow_injections:
+        t.not_evaluated(
+            "requires safety.no_hv_confirmed=true and "
+            "safety.allow_injections=true (no-HV stand)")
+        return
 
     t.reach(CHECKPOINT)
     ahb1enr = t.read_u32(RCC_AHB1ENR)

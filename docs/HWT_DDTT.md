@@ -154,7 +154,10 @@ python tools/hwt_backup.py --verify backup/flash_*.bin # сверка дампа
 регистры CORDIC при остановленном ядре в `UART_ReadLine`; запуск разрешён только
 с `safety.no_hv_confirmed = true` в описании стенда и явным разрешением инъекций
 (`safety.allow_injections = true` или `--allow-injections`). Без no-HV
-подтверждения сценарий завершается `ERROR`; в симуляции он даёт
+подтверждения или разрешения инъекций сценарий возвращает `NOT_EVALUATED`
+до достижения контрольной точки и обращения к памяти; обычный прогон не
+завершается `ERROR` из-за этого опционального сценария. Запись по-прежнему
+защищена API цели. В симуляции он даёт
 `NOT_EVALUATED: CORDIC is not emulated in sim`. Сравнить сохранённую трассу:
 `python tools/cordic_trace_compare.py build/hwt/<прогон>/cordic_trace.json`.
 
