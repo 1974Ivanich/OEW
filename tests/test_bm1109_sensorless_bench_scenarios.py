@@ -132,6 +132,18 @@ def test_rho_case_reports_finite_stats_and_full_logs():
     assert all(len(stats[name]["eig_abs_p50"]) == len(observers[name].x) for name in names)
 
 
+@pytest.mark.implementation
+def test_o2_4_400_candidate_uses_declared_alignment_metric():
+    assert "O2-4@400" not in sb.RANKED + sb.DIAGNOSTIC
+    stats = sb.rho_case_candidates(
+        None, sb.scenarios()["S4"], "b", (1.0, 1.0), 1, ("O2-4@400",))
+    value = stats["O2-4@400"]["f_slow_hz"]
+    if sb.O2_4_400_REACHABLE:
+        assert value == pytest.approx(400.0, rel=0.02)
+    else:
+        assert value == pytest.approx(sb.O2_4_400_MAX_F_SLOW_HZ, rel=0.01)
+
+
 @pytest.mark.integration
 def test_report_json_is_byte_reproducible(results, lib_path):
     again = sb.run_plan(CASES, lib_path)

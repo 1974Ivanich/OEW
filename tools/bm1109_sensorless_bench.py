@@ -1000,6 +1000,14 @@ IQ_RUN = 5.0
 RANKED = ("O0", "O1a", "O1b", "O2-4", "O2-5")
 DIAGNOSTIC = ("O0-R", "N1", "O2-J")
 MISMATCH_GRID = tuple((r, psi) for r in (0.7, 1.0, 1.3) for psi in (0.7, 1.0, 1.3))
+# Declared 400 Hz f_slow alignment: scale only q_w for O2-4 and q_t for O2-5.
+O2_4_400_SCALE = 1.1e6
+O2_4_400_REACHABLE = False
+O2_4_400_MAX_F_SLOW_HZ = 141.53685700955032
+O2_5_400_SCALE = 1.0e8
+O2_5_400_REACHABLE = False
+O2_5_400_MAX_F_SLOW_HZ = 92.58751386657742
+O2_ALIGN_CANDIDATES = ("O2-4", "O2-4@400", "O2-5", "O2-5@400")
 S2_SPEEDS = (2, 5, 10, 15, 20, 30)          # % n_max
 RANK_SCENARIOS = tuple(f"S2-{k}" for k in S2_SPEEDS) + (
     "S3", "S4", "S5", "S6", "S7", "S9-50", "S9-150")
@@ -1096,12 +1104,17 @@ def build_candidates(lib: ctypes.CDLL | None, obs_params: PmsmParams, drive: Dri
         "N1": lambda: make_n1(obs_params, drive.ts),
         "O1b": lambda: FluxObserverO1b(obs_params, drive.ts),
         "O2-4": lambda: LuenbergerO2(obs_params, drive.ts, omega0=w_e0),
+        "O2-4@400": lambda: LuenbergerO2(
+            obs_params, drive.ts, omega0=w_e0, q_w=4e6 * O2_4_400_SCALE),
         "O2-5": lambda: LuenbergerO2(obs_params, drive.ts, with_load=True, omega0=w_e0),
+        "O2-5@400": lambda: LuenbergerO2(
+            obs_params, drive.ts, with_load=True, omega0=w_e0,
+            q_t=10.0 * O2_5_400_SCALE),
         "O2-J": lambda: ArticleObserverO2J(obs_params, drive.ts, omega_m0=omega_m0),
     }
     candidates = {n: make[n]() for n in names}
     if record_rho:
-        for n in ("O2-J", "O2-4", "O2-5"):
+        for n in ("O2-J", "O2-4", "O2-5", "O2-4@400", "O2-5@400"):
             if n in candidates:
                 candidates[n].rho_log = []
                 candidates[n].rho_eig_log = []
@@ -1211,6 +1224,47 @@ def rho_case(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
             "eig_abs_p50": eig_abs_p50,
         }
     return out
+
+
+def rho_case_candidates(lib: ctypes.CDLL | None, scen: Scenario, meas: str,
+                        mismatch: tuple[float, float], seed: int,
+                        names: Sequence[str],
+                        drive: DriveConfig = DriveConfig()) -> dict[str, dict]:
+    r, mask, observers = _simulate_case(lib, scen, meas, mismatch, seed, names, drive,
+                                        record_rho=True)
+    out = {}
+    for name in names:
+        observer = observers[name]
+        log = observer.rho_log
+        eig_log = observer.rho_eig_log
+        assert log is not None and len(log) == len(r.t)
+        assert eig_log is not None and len(eig_log) == len(r.t)
+        values = np.asarray(log, dtype=float)[mask]
+        rho_p50 = float(np.percentile(values, 50))
+        window_indices = np.flatnonzero(mask)
+        median_index = int(np.argmin(np.abs(values - rho_p50)))
+        out[name] = {
+            "rho_max": float(np.max(values)),
+            "rho_p50": rho_p50,
+            "rho_p95": float(np.percentile(values, 95)),
+            "frac_ge_1": float(np.mean(values >= 1.0)),
+            "f_slow_hz": (math.nan if rho_p50 >= 1.0 else
+                          -math.log(rho_p50) / (2.0 * math.pi * drive.ts)),
+            "eig_abs_p50": eig_log[int(window_indices[median_index])],
+        }
+    return out
+
+
+def _o2_align_worker(task):
+    scen_name, mismatch, seed = task
+    stats = {}
+    for candidate in O2_ALIGN_CANDIDATES:
+        try:
+            stats[candidate] = run_case(None, scenarios()[scen_name], "b", mismatch,
+                                        seed, (candidate,))[candidate]
+        except (ArithmeticError, ValueError, np.linalg.LinAlgError) as exc:
+            stats[candidate] = {"rms": math.nan, "error": f"{type(exc).__name__}: {exc}"}
+    return task, stats
 
 
 def plan(seeds: int, full: bool = True) -> list[tuple[str, str, tuple[float, float], int]]:
@@ -1504,6 +1558,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--seeds", type=int, default=3)
     rho = sub.add_parser("rho-check", help="спектральный радиус перехода ошибки O2")
     rho.add_argument("--out", type=Path, required=True)
+    align = sub.add_parser("o2-align-check", help="сверить варианты O2 после настройки полосы")
+    align.add_argument("--seeds", type=int, default=3)
+    align.add_argument("--workers", type=int, default=1)
+    align.add_argument("--out", type=Path, required=True)
     b = sub.add_parser("bench", help="прогон плана §6–§7 и report.json")
     b.add_argument("--seeds", type=int, default=10)
     b.add_argument("--workers", type=int, default=1)
@@ -1613,6 +1671,128 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("S4 nominal eig_abs_p50:")
         for name in names:
             print(f"  {name}: {json.dumps(results['S4']['R1.0|psi1.0'][name]['eig_abs_p50'])}")
+        return 0
+
+    if args.cmd == "o2-align-check":
+        if args.seeds < 1 or args.workers < 1:
+            print("seeds and workers must be >= 1", file=sys.stderr)
+            return 2
+        scenarios_to_check = ("S2-10", "S2-15", "S2-30", "S4", "S6", "S7")
+        tasks = [(scen, mismatch, seed)
+                 for scen in scenarios_to_check
+                 for mismatch in MISMATCH_GRID
+                 for seed in range(1, args.seeds + 1)]
+        if args.workers == 1:
+            runs = [_o2_align_worker(task) for task in tasks]
+        else:
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(args.workers) as pool:
+                runs = list(pool.map(_o2_align_worker, tasks, chunksize=1))
+        run_results = {task: stats for task, stats in runs}
+        scenario_results = {}
+        print("scenario candidate median_valid_cell_rms_deg worst_valid_cell "
+              "worst_valid_cell_median_rms_deg cells_all_seeds_le_10 valid_cells failed_runs")
+        for scen_name in scenarios_to_check:
+            candidate_results = {}
+            for candidate in O2_ALIGN_CANDIDATES:
+                cell_results = {}
+                cell_medians = {}
+                for mismatch in MISMATCH_GRID:
+                    cell = f"R{mismatch[0]:.1f}|psi{mismatch[1]:.1f}"
+                    seed_results = [run_results[(scen_name, mismatch, seed)][candidate]
+                                    for seed in range(1, args.seeds + 1)]
+                    seed_rms = [float(result["rms"]) for result in seed_results]
+                    finite_rms = [value for value in seed_rms if math.isfinite(value)]
+                    median_rms = (float(np.median(seed_rms))
+                                  if len(finite_rms) == args.seeds else math.nan)
+                    cell_medians[cell] = median_rms
+                    cell_results[cell] = {
+                        "rms_e_theta_deg_by_seed": seed_rms,
+                        "median_rms_e_theta_deg": median_rms,
+                        "errors_by_seed": [result.get("error") for result in seed_results],
+                        "all_seeds_le_10_deg": (len(finite_rms) == args.seeds
+                                                and all(value <= 10.0 for value in seed_rms)),
+                    }
+                worst_cell = max(cell_medians, key=lambda cell: (
+                    cell_medians[cell] if math.isfinite(cell_medians[cell]) else -math.inf))
+                cells_passed = sum(item["all_seeds_le_10_deg"]
+                                   for item in cell_results.values())
+                valid_cells = sum(math.isfinite(value) for value in cell_medians.values())
+                failed_seed_runs = sum(
+                    error is not None
+                    for item in cell_results.values()
+                    for error in item["errors_by_seed"])
+                summary = {
+                    "median_valid_cell_median_rms_e_theta_deg": float(
+                        np.median([v for v in cell_medians.values() if math.isfinite(v)])
+                        if valid_cells else math.nan),
+                    "worst_valid_cell": worst_cell if valid_cells else None,
+                    "worst_cell_median_rms_e_theta_deg": cell_medians[worst_cell],
+                    "cells_all_seeds_le_10_deg": int(cells_passed),
+                    "valid_cells": int(valid_cells),
+                    "failed_seed_runs": int(failed_seed_runs),
+                }
+                candidate_results[candidate] = {"cells": cell_results, **summary}
+                print(f"{scen_name:6s} {candidate:10s} "
+                      f"{summary['median_valid_cell_median_rms_e_theta_deg']:.6f} "
+                      f"{(summary['worst_valid_cell'] or '-'):16s} "
+                      f"{summary['worst_cell_median_rms_e_theta_deg']:.6f} "
+                      f"{cells_passed}/{len(MISMATCH_GRID)} "
+                      f"{valid_cells}/{len(MISMATCH_GRID)} {failed_seed_runs}")
+            scenario_results[scen_name] = candidate_results
+
+        rho_results = {}
+        rho_names = ("O2-4@400", "O2-5@400")
+        for scen_name in ("S2-10", "S4"):
+            rho_results[scen_name] = {}
+            for mismatch in MISMATCH_GRID:
+                cell = f"R{mismatch[0]:.1f}|psi{mismatch[1]:.1f}"
+                try:
+                    stats = rho_case_candidates(None, scenarios()[scen_name], "b", mismatch,
+                                                1, rho_names)
+                    for candidate in rho_names:
+                        rho_results[scen_name].setdefault(candidate, {})[cell] = {
+                            "rho_max": stats[candidate]["rho_max"],
+                            "frac_ge_1": stats[candidate]["frac_ge_1"],
+                        }
+                except (ArithmeticError, ValueError, np.linalg.LinAlgError) as exc:
+                    for candidate in rho_names:
+                        rho_results[scen_name].setdefault(candidate, {})[cell] = {
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
+        print("rho scenario candidate rho_max_max frac_ge_1_max valid_cells")
+        for scen_name, candidates in rho_results.items():
+            for candidate, cells in candidates.items():
+                stats = [item for item in cells.values() if "rho_max" in item]
+                rho_max = max((item["rho_max"] for item in stats), default=math.nan)
+                frac_ge_1 = max((item["frac_ge_1"] for item in stats), default=math.nan)
+                print(f"{scen_name:6s} {candidate:10s} {rho_max:.6f} {frac_ge_1:.6f} "
+                      f"{len(stats)}/{len(MISMATCH_GRID)}")
+
+        document = {
+            "target_f_slow_hz": 400.0,
+            "scales": {
+                "O2-4@400": {
+                    "factor": O2_4_400_SCALE,
+                    "reachable": O2_4_400_REACHABLE,
+                    "max_f_slow_hz": O2_4_400_MAX_F_SLOW_HZ,
+                    "calibration_note": "highest finite observed sample; high q_w samples "
+                    "were non-monotonic and sometimes raised LinAlgError",
+                },
+                "O2-5@400": {
+                    "factor": O2_5_400_SCALE,
+                    "reachable": O2_5_400_REACHABLE,
+                    "max_f_slow_hz": O2_5_400_MAX_F_SLOW_HZ,
+                    "calibration_note": "highest finite observed sample in the declared "
+                    "log10(s) sweep",
+                },
+            },
+            "scenarios": scenario_results,
+            "rho": rho_results,
+        }
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(document, sort_keys=True, indent=2,
+                                       allow_nan=True) + "\n", encoding="utf-8")
         return 0
 
     if args.cmd == "golden-write":
