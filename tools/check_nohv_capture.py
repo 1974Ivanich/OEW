@@ -8,6 +8,10 @@ per frame — `sampling_qual.py analyze` takes both the time step and the frame
 list from it, so a capture without a matching report is not analysable.
 
 Values must be finite; `code` is the raw 12-bit ADC code (0..4095, RM0440).
+Every consecutive time step must equal frame_dt_s: analyze rebuilds the time
+axis from that single number, so one uneven interval distorts the whole frame.
+Row counts are compared over the data rows as written, so a rejected row is
+reported once, by its own line, and never fakes a length mismatch.
 This checks the files, their format and numeric integrity only; it does not
 qualify hardware.
 """
@@ -42,7 +46,8 @@ def _finite(value: str) -> float | None:
 
 
 def _check_report(root: Path, frames: dict[str, dict[str, int]],
-                  steps: dict[tuple[str, str], float],
+                  steps: dict[tuple[str, str], tuple[float, float]],
+                  dirty: set[tuple[str, str]],
                   errors: list[str]) -> None:
     """capture_report.json: frame_dt_s and the frame list are analyze inputs."""
     path = root / "capture_report.json"
@@ -73,27 +78,35 @@ def _check_report(root: Path, frames: dict[str, dict[str, int]],
     if not isinstance(entries, list) or not entries:
         fail(errors, "capture_report.json: 'frames' missing or empty")
         entries = []
-    index_tag: dict[int, str] = {}
+    indices: set[int] = set()
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("index"), int):
             fail(errors, f"capture_report.json: frame entry without integer "
                          f"index ({entry!r})")
             continue
-        index_tag[entry["index"]] = f"{entry['index']:03d}"
+        indices.add(entry["index"])
 
+    # Тег каталога — десятичное значение, а не текст: frame_0001 == index 1.
+    on_disk = {int(frame) for frame in frames}
     for frame in sorted(frames):
-        if entries and int(frame) not in index_tag:
+        if entries and int(frame) not in indices:
             fail(errors, f"frame_{frame}: not listed in capture_report.json")
-    for index, tag in sorted(index_tag.items()):
-        if tag not in frames:
+    for index in sorted(indices):
+        if index not in on_disk:
             fail(errors, f"capture_report.json: frame {index} has no CSV files")
 
     if dt is None:
         return
-    for (frame, channel), step in sorted(steps.items()):
-        if abs(step - dt) > DT_REL_TOL * dt:
-            fail(errors, f"frame_{frame}_{channel}: time step {step:.6g} s "
-                         f"differs from capture_report frame_dt_s {dt:.6g} s")
+    low, high = dt * (1.0 - DT_REL_TOL), dt * (1.0 + DT_REL_TOL)
+    for (frame, channel), (step_min, step_max) in sorted(steps.items()):
+        if (frame, channel) in dirty:
+            # У канала уже есть отбракованная строка: она и объясняет разрыв
+            # ряда, второй (шумовой) ошибки на шаг не добавляем.
+            continue
+        if step_min < low or step_max > high:
+            fail(errors, f"frame_{frame}_{channel}: time steps "
+                         f"{step_min:.6g}..{step_max:.6g} s do not match "
+                         f"capture_report frame_dt_s {dt:.6g} s")
 
 
 def check_capture(root: Path) -> int:
@@ -103,7 +116,8 @@ def check_capture(root: Path) -> int:
         fail(errors, "no frame_NNN_CH[1-4].csv files found")
 
     frames: dict[str, dict[str, int]] = {}
-    steps: dict[tuple[str, str], float] = {}
+    steps: dict[tuple[str, str], tuple[float, float]] = {}
+    dirty: set[tuple[str, str]] = set()
     for path in files:
         match = FRAME_RE.match(path.name)
         if not match:
@@ -120,11 +134,17 @@ def check_capture(root: Path) -> int:
                     fail(errors, f"{path.name}: header {header!r}, "
                                  f"expected {HEADER!r}")
                     continue
-                count = 0
+                data_rows = 0          # строки данных как записаны (сверка длин)
+                valid_rows = 0         # строки, прошедшие проверки
+                row_errors = 0         # отбракованные строки этого канала
                 previous_t = None
                 for line_no, row in enumerate(reader, start=2):
+                    if not row:        # пустая строка — не строка данных
+                        continue
+                    data_rows += 1
                     if len(row) != 3:
                         fail(errors, f"{path.name}:{line_no}: expected 3 columns")
+                        row_errors += 1
                         continue
                     t_s = _finite(row[0])
                     volts = _finite(row[1])
@@ -135,31 +155,41 @@ def check_capture(root: Path) -> int:
                     if t_s is None:
                         fail(errors, f"{path.name}:{line_no}: time is not a "
                                      f"finite number ({row[0]!r})")
+                        row_errors += 1
                         continue
                     if volts is None:
                         fail(errors, f"{path.name}:{line_no}: volts is not a "
                                      f"finite number ({row[1]!r})")
+                        row_errors += 1
                         continue
                     if code is None:
                         fail(errors, f"{path.name}:{line_no}: code is not an "
                                      f"integer ({row[2]!r})")
+                        row_errors += 1
                         continue
                     if not CODE_MIN <= code <= CODE_MAX:
                         fail(errors, f"{path.name}:{line_no}: code {code} outside "
                                      f"12-bit range {CODE_MIN}..{CODE_MAX}")
+                        row_errors += 1
                         continue
-                    if previous_t is not None and t_s <= previous_t:
-                        fail(errors, f"{path.name}:{line_no}: time is not strictly "
-                                     f"increasing")
-                    if count == 1:
-                        steps[(frame, channel)] = t_s - previous_t
+                    if previous_t is not None:
+                        step = t_s - previous_t
+                        if step <= 0.0:
+                            fail(errors, f"{path.name}:{line_no}: time is not "
+                                         f"strictly increasing")
+                        else:
+                            key = (frame, channel)
+                            low, high = steps.get(key, (step, step))
+                            steps[key] = (min(low, step), max(high, step))
                     previous_t = t_s
-                    count += 1
-                if count == 0:
+                    valid_rows += 1
+                if valid_rows == 0:
                     # Строки были, но ни одна не принята — причина уже в errors.
                     if not any(message.startswith(path.name) for message in errors):
                         fail(errors, f"{path.name}: no data rows")
-                rows[channel] = count
+                if row_errors:
+                    dirty.add((frame, channel))
+                rows[channel] = data_rows
         except (OSError, StopIteration, UnicodeError) as exc:
             fail(errors, f"{path.name}: cannot read CSV ({exc})")
 
@@ -171,7 +201,7 @@ def check_capture(root: Path) -> int:
         if len(set(counts.values())) > 1:
             fail(errors, f"frame_{frame}: channel row counts differ: {counts}")
 
-    _check_report(root, frames, steps, errors)
+    _check_report(root, frames, steps, dirty, errors)
 
     if errors:
         print(f"ERROR: {root}")

@@ -399,7 +399,54 @@ def test_capture_gate_rejects_time_step_vs_report(tmp_path, capsys):
     _write_capture(tmp_path, dt=1e-6)
     _write_report(tmp_path, dt=1e-3)
     assert chk.check_capture(tmp_path) == 1
-    assert "differs from capture_report frame_dt_s" in capsys.readouterr().out
+    assert "do not match capture_report frame_dt_s" in capsys.readouterr().out
+
+
+def test_capture_gate_rejects_uneven_time_step(tmp_path, capsys):
+    """Шаг сверяется на каждом интервале, а не только на первом.
+
+    Первый интервал 1 мкс (совпадает с отчётом), дальше 2 мкс: analyze строит
+    ось времени из frame_dt_s, поэтому такой кадр читался бы с искажённой шкалой.
+    """
+    _write_capture(tmp_path, dt=1e-6)
+    times = ("0.000000000,1.0000,64", "0.000001000,1.0100,65",
+             "0.000003000,1.0200,66", "0.000005000,1.0300,67")
+    (tmp_path / "frame_001_CH2.csv").write_text(
+        "t_s,volts,code\r\n" + "\r\n".join(times) + "\r\n",
+        encoding="utf-8", newline="")
+    assert chk.check_capture(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "time steps" in out and "do not match capture_report" in out
+
+
+def test_capture_gate_no_phantom_count_mismatch_for_rejected_row(
+        tmp_path, capsys):
+    """Отбракованная строка даёт одну точную ошибку, а не «counts differ».
+
+    Строка с nan не попадает в валидные данные, но она записана — длина кадра
+    та же. Длины сверяются по записанным строкам, поэтому ложного расхождения нет.
+    """
+    _write_capture(tmp_path)
+    lines = ["t_s,volts,code", "0.000000000,1.0000,64",
+             "0.000001000,1.0100,65", "0.000002000,nan,66",
+             "0.000003000,1.0300,67", "0.000004000,1.0400,68"]
+    (tmp_path / "frame_001_CH2.csv").write_text(
+        "\r\n".join(lines) + "\r\n", encoding="utf-8", newline="")
+    assert chk.check_capture(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "volts is not a finite number" in out
+    assert "row counts differ" not in out
+    assert "time steps" not in out   # разрыв ряда объяснён самой строкой
+
+
+def test_capture_gate_accepts_leading_zero_frame_name(tmp_path):
+    """Имя кадра сравнивается по значению: frame_0001 — это кадр 1 отчёта."""
+    _write_capture(tmp_path)
+    for channel in chk.CHANNELS:
+        (tmp_path / f"frame_001_{channel}.csv").rename(
+            tmp_path / f"frame_0001_{channel}.csv")
+    _write_report(tmp_path, frames=("0001",))
+    assert chk.check_capture(tmp_path) == 0
 
 
 def test_capture_gate_rejects_non_finite_volts(tmp_path, capsys):
