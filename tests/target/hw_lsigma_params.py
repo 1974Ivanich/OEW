@@ -9,6 +9,12 @@
 формула даёт Lσ = 30 205 мкГн = 0,61·Ls — на 39 % ниже Ls, выведенной из
 нефизичных Rr/Tr.
 
+Сценарий проверяет инвариант `Ls/10 ≤ Lσ ≤ Ls`, который гарантирует clamp
+`FOC_SetMotorParams()`. Согласие с формулой по текущим Rr/Lm/Tr — диагностика,
+а не проверка: автонастройка и `trm=` меняют эти параметры без пересчёта Lσ,
+поэтому устаревшая Lσ не является FAIL. `FOC_SetMotorParams()` вызывают только
+`mp=` и `mpapply` (`src/cli.c:417, 443`).
+
 Но пока на плату не уходили `mp=`/`mpapply`/автопани, применена дефолтная
 `FOC_DEFAULT_L_UH = 100` мкГн; тогда `100 − Lm²/Lr < 0`, clamp «не менее 10 % Ls»
 не проходит, и `Lσ = Ls`. В этом состоянии требование 6 — no-op: прогон RUN
@@ -58,11 +64,10 @@ def expected_sigma_uH(ls_uH: int, lm_uH: int, rr_mOhm: int,
                       tr_us: int) -> int:
     """Lσ ровно как в `src/foc.c:513–524`: формула АД + clamp «не менее 10 % Ls».
 
-    Повторение формулы — не дублирование ради дублирования: сценарий обязан
-    отличать «код посчитал по формуле» от «в память легло что-то ещё», а
-    вызвать `FOC_GetSigmaL_uH()` на остановленном ядре нельзя. Совпадение
-    формулы с прошивкой проверяется тестом `tests/test_hwt_lsigma_params.py`,
-    который читает `src/foc.c`.
+    Значение используется только для диагностической заметки: параметры Rr/Lm/Tr
+    могут измениться после последнего `FOC_SetMotorParams()`. Совпадение формулы
+    с прошивкой проверяется тестом `tests/test_hwt_lsigma_params.py`, который
+    читает `src/foc.c`.
     """
     ls = int(ls_uH)
     if int(rr_mOhm) > 0 and int(lm_uH) > 0 and int(tr_us) > 0:
@@ -76,9 +81,9 @@ def expected_sigma_uH(ls_uH: int, lm_uH: int, rr_mOhm: int,
 
 @case("HW_LSIGMA_PARAMS", timeout_s=20, labels=("params", "no-hv"),
       contracts=(CHECKPOINT, MOTOR_PARAMS, APPLIED_LS, APPLIED_RS, SIGMA_L),
-      description="Lσ observer/развязки соответствует формуле по текущим "
-                  "Rr/Lm/Tr/Ls: определяет, нужен ли RUN до/после в приёмке "
-                  "требования 6 (§5.6 ТЗ slip-PM-off)")
+      description="Проверяет допустимый диапазон Lσ; формулу по текущим "
+                  "Rr/Lm/Tr показывает диагностически, устаревшая Lσ не "
+                  "является FAIL (§5.6 ТЗ slip-PM-off)")
 def hw_lsigma_params(t):
     t.reach(CHECKPOINT)
 
@@ -103,13 +108,32 @@ def hw_lsigma_params(t):
         return
 
     expected = expected_sigma_uH(applied_ls, lm, rr, tr_us)
-    t.check("Lσ observer/развязки посчитана по формуле АД от текущих параметров",
-            sigma, expected,
-            detail=f"Ls_применённая={applied_ls} мкГн, Lm={lm} мкГн, "
-                   f"Rr={rr} мОм, Tr={tr_us} мкс → Lσ={expected} мкГн; "
-                   "src/foc.c:513–524 (формула + clamp «не менее 10 % Ls»), "
-                   "потребители: BEMF_Init (src/foc.c:530) и развязка "
-                   "±ω·Lσ·I (src/foc.c:1141–1148)")
+    t.check("Lσ — допустимый результат FOC_SetMotorParams при применённой Ls "
+            "(Ls/10 ≤ Lσ ≤ Ls)",
+            applied_ls // 10 <= sigma <= applied_ls,
+            True,
+            detail=f"Ls={applied_ls} мкГн, Lσ={sigma} мкГн; clamp "
+                   "src/foc.c:513–524; потребители: BEMF_Init (src/foc.c:530) "
+                   "и развязка ±ω·Lσ·I (src/foc.c:1141–1148)")
+
+    formula_inputs = (f"Ls={applied_ls} мкГн, Rr={rr} мОм, Lm={lm} мкГн, "
+                      f"Tr={tr_us} мкс")
+    if sigma == expected:
+        t.note("Lσ согласуется с формулой АД по текущим Rr/Lm/Tr "
+               f"(src/foc.c:513–524): {formula_inputs} → Lσ={expected} мкГн")
+    else:
+        pct = 100.0 * expected / applied_ls if applied_ls else 0.0
+        after_apply = (
+            " — тогда требование 6 начнёт менять поведение, вывод ниже верен "
+            "только для текущего состояния"
+            if expected != applied_ls else "")
+        t.note(f"Lσ={sigma} не совпадает с формулой по текущим Rr/Lm/Tr "
+               f"({expected} мкГн): Rr/Lm/Tr изменены после последнего "
+               "FOC_SetMotorParams — автонастройка или trm= без mpapply "
+               "(FOC_SetMotorParams вызывают только mp= и mpapply, "
+               "src/cli.c:417, 443). Это не дефект прошивки. "
+               f"После mpapply Lσ станет {expected} мкГн "
+               f"({pct:.1f} % Ls){after_apply}; {formula_inputs}")
 
     if mirror_ls:
         t.check("зеркало g_motor_params.Ls_uH совпадает с применённой Ls",

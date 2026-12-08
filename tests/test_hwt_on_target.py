@@ -215,6 +215,50 @@ def failed_check_names(out: Path, case_id: str) -> list:
     return [c["name"] for c in result_case(out, case_id)["checks"] if not c["ok"]]
 
 
+def run_lsigma_case(tmp_path: Path, sigma: int) -> tuple:
+    return run_one_case(
+        tmp_path, "HW_LSIGMA_PARAMS",
+        symbols={"motor_L_uH": 49200, "motor_R_mOhm": 13000,
+                 "foc_lsigma_uH": sigma},
+        motor_params={"Ls_uH": 49200, "Rs_mOhm": 13000,
+                      "Rr_mOhm": 951796, "Lm_uH": 32936,
+                      "Tr_rotor_us": 60})
+
+
+def test_lsigma_formula_consistent_state_passes_with_diagnostic_note(
+        tmp_path: Path) -> None:
+    res, out = run_lsigma_case(tmp_path, sigma=30205)
+    assert res.returncode == 0, res.stdout + res.stderr
+    case = result_case(out, "HW_LSIGMA_PARAMS")
+    assert case["verdict"] == "PASS"
+    assert any("30205" in note for note in case["notes"])
+    assert any("RUN до и после" in note for note in case["notes"])
+    assert not any("не совпадает с формулой" in note for note in case["notes"])
+
+
+def test_stale_lsigma_is_diagnostic_not_fail(tmp_path: Path) -> None:
+    res, out = run_lsigma_case(tmp_path, sigma=49200)
+    assert res.returncode == 0, res.stdout + res.stderr
+    case = result_case(out, "HW_LSIGMA_PARAMS")
+    assert case["verdict"] == "PASS"
+    assert any("не совпадает с формулой" in note for note in case["notes"])
+    assert any("mpapply" in note for note in case["notes"])
+    assert any("30205" in note for note in case["notes"])
+    assert any("Lσ = Ls: требование 6 не меняет поведение" in note
+               for note in case["notes"])
+
+
+def test_lsigma_outside_guaranteed_range_fails_invariant_only(
+        tmp_path: Path) -> None:
+    res, out = run_lsigma_case(tmp_path, sigma=60000)
+    assert res.returncode == 1, res.stdout + res.stderr
+    case = result_case(out, "HW_LSIGMA_PARAMS")
+    assert case["verdict"] == "FAIL"
+    assert failed_check_names(out, "HW_LSIGMA_PARAMS") == [
+        "Lσ — допустимый результат FOC_SetMotorParams при применённой Ls "
+        "(Ls/10 ≤ Lσ ≤ Ls)"]
+
+
 # Вторая половина критерия шага 4 (ENC_GetError() == 0): она есть в сценарии
 # и НЕ объявлена снимаемой — запись отказа не может её подменить.
 ENC_CHECK = "ENC_GetError() == 0: канал энкодера исправен"

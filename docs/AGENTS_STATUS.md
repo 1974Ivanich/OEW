@@ -29,6 +29,7 @@
 | ai2/acs712-scope-foc-map (#23, PR закрыт 06.10.2026 без слияния) | docs/TZ_ACS712_SCOPE_FOC_CURRENT_MAP.md, docs/pc3_package/**, .github/workflows/ci.yml | ai2 (ПК-2) | 26 коммитов вне main, последний 05.10; с main конфликтует (ci.yml, merge-tree), переоткрытие требует rebase |
 || main (рабочая копия ПК-3) | src/foc.c, src/current_map_selector.* | devin (ПК-3) | ТЗ: политика старта — сжатие mod-вектора к активному региону при промахе SelectNextContext |
 | main (golden-тест артефакта + метаданные калибровки) | tests/map_artifact_golden_test.c, Makefile, .github/workflows/ci.yml, tools/map_scope_ingest.py, tools/map_bench_dataset.md | ПК-1 | правки поверх main; пересечения с #10/#23 сняты — PR закрыты 06.10 без слияния |
+| main | tests/target/hw_lsigma_params.py, tests/test_hwt_lsigma_params.py, tests/test_hwt_on_target.py | Devin | Lσ: инвариант диапазона и диагностическая заметка об устаревшей формуле |
 
 ## Сводка по origin
 

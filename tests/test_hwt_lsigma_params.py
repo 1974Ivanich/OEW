@@ -1,10 +1,9 @@
-"""Проверки сценария `HW_LSIGMA_PARAMS` (§5.6 ТЗ «slip-модель выключена на ПМ»).
+"""Проверки read-only сценария `HW_LSIGMA_PARAMS` (§5.6 slip-PM-off).
 
-Сценарий читает статики `src/foc.c` и повторяет формулу Lσ, поэтому цена
-ошибки — правдоподобно неверный вердикт: чужое смещение поля, другая формула,
-лишняя запись на цели. Каждое такое повторение пинится здесь, а числа смещений
-остаются у `tests/autotune_params_layout_test.c` (он проверяет их компилятором
-против `offsetof` настоящего заголовка).
+Сценарий проверяет только диапазон Lσ, гарантированный `src/foc.c`; согласие
+формулы с текущими параметрами — диагностика, так как Rr/Lm/Tr могут измениться
+без пересчёта Lσ. Формула и смещения полей закреплены тестами относительно
+прошивки.
 """
 
 from __future__ import annotations
@@ -53,9 +52,8 @@ def _mock_values():
 def test_formula_mirrors_the_firmware_lines():
     """`Lσ = Ls − Lm²/Lr` и clamp «не менее 10 % Ls» — те же строки, что в foc.c.
 
-    Формула в сценарии повторена осознанно (вызвать `FOC_GetSigmaL_uH()` на
-    остановленном ядре нельзя), поэтому равенство с прошивкой держится здесь,
-    а не на доверии к копии.
+    Формула нужна сценарию только для диагностической заметки: вызвать
+    `FOC_GetSigmaL_uH()` на остановленном ядре нельзя.
     """
     source = (ROOT / "src" / "foc.c").read_text(encoding="utf-8")
     assert ("int64_t lr_uH = (int64_t)g_motor_params.Tr_rotor_us * "
@@ -65,6 +63,18 @@ def test_formula_mirrors_the_firmware_lines():
         "формула Lσ в src/foc.c изменилась — поправить expected_sigma_uH")
     assert "lsigma >= l_uh / 10" in source, (
         "clamp «не менее 10 % Ls» в src/foc.c изменился — поправить expected_sigma_uH")
+
+
+def test_formula_is_diagnostic_not_a_scenario_gate():
+    """Устаревшая Lσ не должна становиться FAIL из-за текущих Rr/Lm/Tr."""
+    source = _scenario_source()
+    assert "Lσ observer/развязки посчитана по формуле АД от текущих параметров" \
+        not in source
+    assert 't.check("Lσ — допустимый результат FOC_SetMotorParams при применённой Ls "' \
+        in source
+    assert '"(Ls/10 ≤ Lσ ≤ Ls)"' in source
+    assert "t.note(\"Lσ согласуется с формулой АД по текущим Rr/Lm/Tr " in source
+    assert "Lσ={sigma} не совпадает с формулой по текущим Rr/Lm/Tr " in source
 
 
 def test_formula_values_from_the_bench_parameters():
@@ -150,8 +160,8 @@ def test_sim_and_mock_declare_the_same_not_applied_state():
         fixture["field"]["g_motor_params.Rr_mOhm"],
         fixture["field"]["g_motor_params.Tr_rotor_us"]
     ) == fixture["sym"]["foc_lsigma_uH"], (
-        "при значениях фикстуры сценарий обязан получать PASS, а не отказ по "
-        "формуле")
+        "в состоянии без применённых параметров диагностическая формула должна "
+        "согласоваться с Lσ из фикстуры")
 
 
 def test_defaults_match_the_firmware_and_the_noop_note_keeps_its_caveat():
