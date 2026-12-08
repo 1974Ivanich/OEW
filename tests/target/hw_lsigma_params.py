@@ -15,6 +15,12 @@
 поэтому устаревшая Lσ не является FAIL. `FOC_SetMotorParams()` вызывают только
 `mp=` и `mpapply` (`src/cli.c:417, 443`).
 
+Зеркало `g_motor_params` и применённые значения сравниваются в нотах, без
+вердикта: после автонастройки зеркало опережает FOC до `mpapply`, и это штатное
+состояние стенда. `mp=` пишет зеркало до применения (`src/cli.c:403`), поэтому
+`-1` (FOC в работе) и `-2` (Rs/Ls < 1) тоже оставляют зеркало впереди — признак
+этого в заметке, а не отказ.
+
 Но пока на плату не уходили `mp=`/`mpapply`/автопани, применена дефолтная
 `FOC_DEFAULT_L_UH = 100` мкГн; тогда `100 − Lm²/Lr < 0`, clamp «не менее 10 % Ls»
 не проходит, и `Lσ = Ls`. В этом состоянии требование 6 — no-op: прогон RUN
@@ -135,40 +141,45 @@ def hw_lsigma_params(t):
                f"После mpapply Lσ станет {expected} мкГн "
                f"({pct:.1f} % Ls){after_apply}; {formula_inputs}")
 
-    if mirror_ls:
-        t.check("зеркало g_motor_params.Ls_uH совпадает с применённой Ls",
-                mirror_ls, applied_ls,
-                detail="main.c:705 — зеркало восстанавливается после "
-                       "Autotune_Init; расхождение = параметры пришли в одно "
-                       "место и не дошли до другого")
+    # Зеркало `g_motor_params` — не то же, что применённые значения: пишут его
+    # mp= (src/cli.c:403–417) и автонастройка (src/autotune.c:1275), а в FOC
+    # значения уходят только по mpapply (src/cli.c:443). Поэтому расхождение
+    # зеркала с FOC — штатное состояние «замер есть, применение не сделано»,
+    # а не отказ сценария: на стенде после автонастройки оно ожидаемо.
+    if mirror_ls == applied_ls:
+        t.note(f"зеркало g_motor_params.Ls_uH = {mirror_ls} мкГн совпадает с "
+               "применённой Ls: запись зеркала и применение согласованы")
+    elif mirror_ls == 0 and applied_ls == DEFAULT_LS_UH:
+        t.note("g_motor_params.Ls_uH = 0 и применена Ls = "
+               f"FOC_DEFAULT_L_UH = {DEFAULT_LS_UH} мкГн: параметры двигателя "
+               "не загружались (ни mp=, ни mpapply, ни автопани)")
+    elif mirror_ls == 0:
+        t.note("g_motor_params.Ls_uH = 0 при применённой "
+               f"Ls={applied_ls} мкГн: mp= всегда пишет Ls и Rs в зеркало "
+               "(src/cli.c:403–417), значит зеркало обнулили позже — так "
+               "делает автонастройка, когда замер Ls не состоялся "
+               "(src/autotune.c:1186, 1275). Применённые значения остались от "
+               "mp= — нужен повторный замер, а не поиск рассинхрона")
     else:
-        if applied_ls == DEFAULT_LS_UH:
-            t.note("g_motor_params.Ls_uH = 0 и применена Ls = "
-                   f"FOC_DEFAULT_L_UH = {DEFAULT_LS_UH} мкГн: параметры "
-                   "двигателя не загружались (ни mp=, ни mpapply, ни автопани)")
-        else:
-            t.note(f"g_motor_params.Ls_uH = 0, но применена Ls={applied_ls} мкГн "
-                   f"≠ дефолта {DEFAULT_LS_UH}: параметры дошли до FOC_SetMotorParams, "
-                   "но не до зеркала — это ровно случай mp= с a7=0 "
-                   "(src/cli.c:405): вернул @MP:OK, поле не обновил")
+        t.note(f"зеркало g_motor_params.Ls_uH = {mirror_ls} мкГн, применена "
+               f"Ls={applied_ls} мкГн: зеркало опережает FOC — параметры "
+               "записаны, но не применены; применяет только mpapply "
+               "(src/cli.c:443). mp= пишет зеркало до вызова "
+               "FOC_SetMotorParams (src/cli.c:403), поэтому при FOC в работе "
+               "(-1) или Rs/Ls < 1 (-2) зеркало уже изменено, а применения "
+               "нет. Штатное состояние перед mpapply, не отказ")
 
-    if mirror_rs:
-        t.check("зеркало g_motor_params.Rs_mOhm совпадает с применённой Rs",
-                mirror_rs, applied_rs,
-                detail="Rs — вторая половина пары, из которой FOC_SetMotorParams "
-                       "считает Kp/Ki (src/foc.c:511) и вход observer "
-                       "(src/foc.c:530); расхождение зеркала и FOC = "
-                       "телеметрия показывает не то сопротивление, которым "
-                       "считается регулятор")
+    if mirror_rs == applied_rs:
+        t.note(f"зеркало g_motor_params.Rs_mOhm = {mirror_rs} мОм совпадает с "
+               "применённой Rs")
+    elif mirror_rs == 0 and applied_rs == DEFAULT_RS_MOHM:
+        t.note("g_motor_params.Rs_mOhm = 0 и применена Rs = "
+               f"FOC_DEFAULT_R_MOHM = {DEFAULT_RS_MOHM} мОм: Rs тоже "
+               "не загружалась")
     else:
-        if applied_rs == DEFAULT_RS_MOHM:
-            t.note("g_motor_params.Rs_mOhm = 0 и применена Rs = "
-                   f"FOC_DEFAULT_R_MOHM = {DEFAULT_RS_MOHM} мОм: Rs тоже "
-                   "не загружалась")
-        else:
-            t.note(f"g_motor_params.Rs_mOhm = 0, но применена Rs={applied_rs} мОм "
-                   f"≠ дефолта {DEFAULT_RS_MOHM}: параметры дошли до FOC, но не "
-                   "до зеркала (так же, как Ls выше)")
+        t.note(f"зеркало g_motor_params.Rs_mOhm = {mirror_rs} мОм, применена "
+               f"Rs={applied_rs} мОм: та же причина, что у Ls — зеркало "
+               "записано, mpapply не выполнялся")
 
     tr_manual = bool(mask & AT_VALID_TR_MANUAL)
     tr_measured = bool(mask & AT_VALID_TR) and not tr_manual

@@ -188,3 +188,100 @@ def test_defaults_match_the_firmware_and_the_noop_note_keeps_its_caveat():
     assert "структурное отключение" in code and "НЕ следует" in code, (
         "нота «Lσ = Ls» обязана прямо говорить, что структурное отключение "
         "slip-модели из неё не следует")
+
+
+class _StubTarget:
+    """Двойник `Target` для веток сценария: читает только словарь значений.
+
+    Ветвление по зеркалу/применённым значениям — это логика сценария, и без
+    такого двойника её проверял бы только стенд: `hwt-sim` идёт одной веткой, а
+    остальные три остались бы непокрытыми до выезда на плату.
+    """
+
+    def __init__(self, values: dict):
+        self.values = values
+        self.checks: list[tuple[str, bool]] = []
+        self.notes: list[str] = []
+        self.not_evaluated_reason: str | None = None
+
+    def reach(self, symbol: str, occurrence: int = 1, reset: bool = True) -> None:
+        self.values.setdefault(("reached", 0), 1)
+
+    def word_at_symbol(self, name: str, offset: int = 0) -> int:
+        return self.values[(name, offset)]
+
+    def check(self, name: str, actual, expected, detail: str = "",
+              tol=None, waivable: bool = False) -> bool:
+        ok = actual == expected
+        self.checks.append((name, ok))
+        return ok
+
+    def note(self, text: str) -> None:
+        self.notes.append(str(text))
+
+    def not_evaluated(self, reason: str) -> None:
+        self.not_evaluated_reason = str(reason)
+
+
+def _run_case(*, applied_ls: int, applied_rs: int, mirror_ls: int,
+              mirror_rs: int, rr: int = 0, lm: int = 0, tr: int = 0,
+              mask: int = 0, sigma: int) -> _StubTarget:
+    from tools.hwt_stm32g4 import AT_MOTOR_PARAM_OFFSETS as offs
+
+    target = _StubTarget({
+        ("motor_L_uH", 0): applied_ls,
+        ("motor_R_mOhm", 0): applied_rs,
+        ("g_motor_params", offs["Ls_uH"]): mirror_ls,
+        ("g_motor_params", offs["Rs_mOhm"]): mirror_rs,
+        ("g_motor_params", offs["Rr_mOhm"]): rr,
+        ("g_motor_params", offs["Lm_uH"]): lm,
+        ("g_motor_params", offs["Tr_rotor_us"]): tr,
+        ("g_motor_params", offs["measured_mask"]): mask,
+        ("foc_lsigma_uH", 0): sigma,
+    })
+    _scenario_function()(target)
+    return target
+
+
+def test_mirror_ahead_of_foc_is_awaiting_mpapply_not_a_fail():
+    """Состояние после автонастройки: зеркало обновлено, FOC ещё на старом.
+
+    На стенде это штатный шаг «замер есть, mpapply не выполнен». Отказом он
+    быть не может: иначе исправная плата даёт красный прогон и приёмка учится
+    игнорировать FAIL.
+    """
+    target = _run_case(applied_ls=100, applied_rs=13000, mirror_ls=49200,
+                       mirror_rs=950000, sigma=100)
+    assert all(ok for _, ok in target.checks), target.checks
+    text = "\n".join(target.notes)
+    assert "опережает FOC" in text
+    assert "не отказ" in text
+    assert "mpapply" in text
+    assert "согласованы" not in text
+
+
+def test_mirror_cleared_by_autotune_is_not_blamed_on_mp():
+    """Пустое зеркало при применённой не-дефолтной Ls: обнулила автонастройка.
+
+    `mp=` всегда пишет Ls/Rs в зеркало (`src/cli.c:403–417`), поэтому
+    объяснять это состояние через `mp=` и `a7` неверно: `a7` — только пары
+    полюсов.
+    """
+    target = _run_case(applied_ls=49200, applied_rs=13000, mirror_ls=0,
+                       mirror_rs=13000, rr=951796, lm=32936, tr=60,
+                       sigma=30205)
+    assert all(ok for _, ok in target.checks), target.checks
+    text = "\n".join(target.notes)
+    assert "обнулили позже" in text and "src/autotune.c" in text
+    assert "a7" not in _scenario_source()
+
+
+def test_lsigma_outside_clamp_range_is_the_only_failing_check():
+    """Инвариант `Ls/10 ≤ Lσ ≤ Ls` — единственный вердикт сценария."""
+    target = _run_case(applied_ls=49200, applied_rs=13000, mirror_ls=49200,
+                       mirror_rs=13000, sigma=60000)
+    failed = [name for name, ok in target.checks if not ok]
+    assert len(failed) == 1
+    assert "допустимый результат FOC_SetMotorParams" in failed[0]
+    assert not any("зеркало" in name for name, _ in target.checks), (
+        "расхождение зеркала и применённых значений не должно быть проверкой")
