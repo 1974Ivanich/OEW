@@ -1,0 +1,18 @@
+# Переводы строк.
+#
+# Каноническая форма в репозитории (индекс/блобы) — LF для всех текстовых файлов.
+# Рабочая копия задаётся здесь и не зависит от core.autocrlf на конкретной машине:
+#   .c/.h — CRLF (как требует AGENTS.md, «Правила по путям»);
+#   .py/.md/.yml — LF.
+# Инструменты правки на Windows (patch/write_file) пишут CRLF в рабочую копию —
+# git нормализует обратно при add, поэтому правило держится без ручных конверсий.
+* text=auto
+.gitattributes text eol=lf
+
+*.c    text eol=crlf
+*.h    text eol=crlf
+*.ioc  text eol=crlf
+*.py   text eol=lf
+*.md   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
