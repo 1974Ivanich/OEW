@@ -157,8 +157,8 @@ def check_entry(entry: dict, answer_norm: str, repo: Repo) -> list[str]:
                 if why:
                     problems.append(f"[{label}] {why}: {q[:70]!r}")
 
-    if entry.get("status") == "есть" and not as_list(entry.get("quote")):
-        problems.append(f"[{label}] статус «есть» без цитаты")
+    if (entry.get("status") == "есть" or entry.get("found") is True) and not as_list(entry.get("quote")):
+        problems.append(f"[{label}] зачёт без цитаты")
 
     file_ = entry.get("file")
     symbol = entry.get("symbol")
@@ -285,6 +285,22 @@ def self_test() -> int:
     v_noanchor["errors"] = [{"type": "искажение", "claim": "без привязки"}]
     noanchor, text_noanchor = review(v_noanchor, answer, Repo(Path(".")))
     expect(not noanchor and "без привязки" in text_noanchor, "ошибка без file/symbol поймана")
+
+    v_noquote = json.loads(json.dumps(v))
+    v_noquote["findings"] = [{"id": "S9", "found": True}]
+    noquote, text_noquote = review(v_noquote, answer, Repo(Path(".")))
+    expect(not noquote and "зачёт без цитаты" in text_noquote, "находка без цитаты поймана")
+
+    def line_probe(entry: dict) -> list[str]:
+        return check_entry(entry, norm(answer), Repo(Path(".")))
+
+    self_file = "tools/review_check.py"
+    expect(any("сниппета нет" in p for p in line_probe(
+        {"id": "L1", "type": "искажение", "file": self_file, "symbol": "review",
+         "line": 1, "snippet": "этой строки в файле нет"})), "сниппет не той строки пойман")
+    expect(any("строки" in p for p in line_probe(
+        {"id": "L2", "type": "искажение", "file": self_file, "symbol": "review",
+         "line": 10 ** 6})), "строка за концом файла поймана")
 
     tmp = Path(tempfile.mkdtemp())
     probed = Repo(tmp)
