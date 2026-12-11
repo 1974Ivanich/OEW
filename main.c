@@ -217,7 +217,7 @@ static void TIM6_Init_1kHz(void) {
 }
 
 /* vflog: единый телеметрический пакет V/f-сессии (ТЗ docs/tz/TZ_VF_DATA_LOGGING.md).
- * Публикуется из TIM6_DAC_IRQHandler (приоритет 1) — ОБЯЗАТЕЛЬНО через
+ * Публикуется из TIM6_DAC_IRQHandler (приоритет 2) — ОБЯЗАТЕЛЬНО через
  * UART_TrySendTelemetry() (неблокирующий), а не UART_SendTelemetry(), иначе
  * при заполнении UART TX-буфера возможен priority-inversion deadlock
  * (TIM6_DAC_IRQn=2 — равен USART2_IRQn=2, вытеснения между ними нет). */
