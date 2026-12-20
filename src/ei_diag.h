@@ -68,6 +68,18 @@ typedef int (*EI_DiagBackendFn)(const struct EI_DiagCtx *ctx,
                                 EI_DiagRawScore *score_out,
                                 void *user_ctx);
 
+/* Детерминированный advisory-бэкенд: правила над окном без ML (до появления
+ * обученной EON-модели). Класс в top_class_id: 0 — норма, 1 — канал тока
+ * залип при активной нагрузке, 2 — пульсации VBUS выше порога,
+ * 3 — доля выборок у предела датчика тока выше порога. */
+typedef struct {
+    float active_iq_ma;     /* окно считается активным при max|Id| или max|Iq| >= порога */
+    float flat_var_ma2;     /* дисперсия канала тока ниже — «залип» (мА^2) */
+    float vbus_ripple_max;  /* (max-min)/mean по VBUS */
+    float sat_frac_max;     /* допустимая доля выборок у предела датчика */
+    float imax_ma;          /* номинал датчика тока, мА */
+} EI_DiagRuleCfg;
+
 typedef struct {
     uint16_t window_len;          /* frames per inference window (1..EI_DIAG_MAX_WINDOW) */
     uint16_t stride_len;          /* new frames between inferences (1..window_len) */
@@ -110,5 +122,9 @@ int EI_Diag_GetSignalData(const EI_DiagCtx *ctx, size_t offset,
 /* Direct drop-in callback for Edge Impulse signal_t.get_data(offset, length, out_ptr). */
 void EI_Diag_BindSignalCtx(const EI_DiagCtx *ctx);
 int EI_Diag_SignalGetData(size_t offset, size_t length, float *out_ptr);
+
+/* Правило-бэкенд для EI_Diag_Poll(); user_ctx — NULL или const EI_DiagRuleCfg*. */
+int EI_Diag_RuleBackend(const EI_DiagCtx *ctx, size_t feature_count,
+                        EI_DiagRawScore *score_out, void *user_ctx);
 
 #endif

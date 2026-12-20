@@ -55,6 +55,69 @@ static EI_DiagSample make_sample(int32_t i1, int32_t spd)
     return s;
 }
 
+
+static EI_DiagSample rule_sample(int mode, int f)
+{
+    EI_DiagSample s;
+    float w = (float)f;
+    s.i1_ma = (int32_t)(800.0f + 57.0f * w);
+    s.i2_ma = (int32_t)(-800.0f - 41.0f * w);
+    s.ires_ma = (int32_t)(3.0f + 0.5f * w);
+    s.id_ma = (int32_t)(100.0f + 11.0f * w);
+    s.iq_ma = (int32_t)(2000.0f + 37.0f * w);
+    s.vbus_mv = 48000;
+    s.spd_rpm = 1200 + f;
+    s.vd_q15 = 500 + 3 * f;
+    s.vq_q15 = 700 - 2 * f;
+    if (mode == 1) { s.i1_ma = 1000; }
+    if (mode == 2) { s.vbus_mv = (f & 1) ? 30000 : 48000; }
+    if (mode == 3) { s.iq_ma = (f & 1) ? 19500 : 1000; }
+    return s;
+}
+
+static uint16_t run_rule_window(int mode, uint16_t *class_out, uint8_t *level_out)
+{
+    EI_DiagConfig rc = {
+        .window_len = 16U, .stride_len = 16U,
+        .anomaly_warn_thresh = 0.5f, .anomaly_derate_thresh = 1.5f,
+        .fault_conf_thresh = 0.8f, .consec_required = 1U
+    };
+    EI_DiagCtx c;
+    if (!EI_Diag_Init(&c, &rc)) return 0U;
+    for (int f = 0; f < 16; ++f) {
+        EI_DiagSample s = rule_sample(mode, f);
+        (void)EI_Diag_PushSample(&c, &s);
+    }
+    EI_DiagStatus st;
+    (void)EI_Diag_Poll(&c, EI_Diag_RuleBackend, NULL, &st);
+    if (class_out != NULL) *class_out = st.last_class_id;
+    if (level_out != NULL) *level_out = (uint8_t)st.level;
+    return st.valid;
+}
+
+static void test_rule_backend(void)
+{
+    uint16_t cls = 0xFFFFU;
+    uint8_t lvl = 0xFFU;
+
+    check("rule backend nominal valid, class 0, OK", run_rule_window(0, &cls, &lvl) == 1U && cls == 0U && lvl == (uint8_t)EI_DIAG_OK);
+    check("rule backend flat current channel -> class 1", run_rule_window(1, &cls, &lvl) == 1U && cls == 1U && lvl == (uint8_t)EI_DIAG_DERATE);
+    check("rule backend vbus ripple -> class 2", run_rule_window(2, &cls, &lvl) == 1U && cls == 2U);
+    check("rule backend current saturation -> class 3", run_rule_window(3, &cls, &lvl) == 1U && cls == 3U);
+
+    EI_DiagConfig rc = { .window_len = 16U, .stride_len = 16U, .anomaly_warn_thresh = 0.5f,
+                         .anomaly_derate_thresh = 1.5f, .fault_conf_thresh = 0.8f, .consec_required = 1U };
+    EI_DiagCtx c;
+    EI_Diag_Init(&c, &rc);
+    EI_DiagRawScore sc;
+    check("rule backend rejects bad feature count", EI_Diag_RuleBackend(&c, 5U, &sc, NULL) != 0);
+    for (int f = 0; f < 16; ++f) { EI_DiagSample s = rule_sample(0, f); (void)EI_Diag_PushSample(&c, &s); }
+    EI_DiagStatus st;
+    (void)EI_Diag_Poll(&c, EI_Diag_RuleBackend, NULL, &st);
+    c.window[0] = 0.0f / 0.0f;
+    check("rule backend rejects non-finite sample", EI_Diag_RuleBackend(&c, 16U * EI_DIAG_AXES, &sc, NULL) != 0);
+}
+
 int main(void)
 {
     /* Verify compact static RAM footprint (< 5 KB). */
@@ -174,6 +237,8 @@ int main(void)
     }
     check("ring accepts exactly RING_CAP samples", ok_pushes == EI_DIAG_RING_CAP);
     check("ring records 5 dropped samples", ctx.dropped == 5U);
+
+    test_rule_backend();
 
     printf("EI diag: %d checks, %d failures\n", checks, failures);
     return failures != 0;

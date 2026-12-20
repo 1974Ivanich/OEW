@@ -18,6 +18,7 @@
 #include "current_map_selector.h"
 #include "map_artifact_decoder.h"
 #include "telemetry_format.h"   /* FOC_TELEMETRY_FMT — общий с тестом бюджета */
+#include "ei_diag.h"            /* advisory-диагностика, только советует */
 
 #ifndef OEW_MAP_CAPTURE
 #define OEW_MAP_CAPTURE 0   /* commissioning only: 1 — включает команду mc= */
@@ -223,6 +224,15 @@ static void TIM6_Init_1kHz(void) {
  * (TIM6_DAC_IRQn=2 — равен USART2_IRQn=2, вытеснения между ними нет). */
 static volatile uint32_t vflog_period_ms = 0;
 static volatile uint32_t vflog_last_ms = 0;
+/* Advisory EI-диагностика: сэмпл 1 кГц -> окно 64 -> правило-бэкенд в main(). */
+static EI_DiagCtx ei_diag_ctx;
+static EI_DiagStatus ei_diag_status;
+static uint8_t ei_diag_last_level = 0xFFu;
+static const EI_DiagConfig ei_diag_cfg = {
+    .window_len = 64U, .stride_len = 16U,
+    .anomaly_warn_thresh = 0.5f, .anomaly_derate_thresh = 1.5f,
+    .fault_conf_thresh = 0.8f, .consec_required = 2U
+};
 #if OEW_MAP_CAPTURE && OEW_MAP_L3
 static MapBuilderQualification mapcap_qualification;
 static uint32_t mapcap_builder_profile_id = 0u;
@@ -262,6 +272,20 @@ void TIM6_DAC_IRQHandler(void) {
                     (unsigned long)UART_GetDroppedCount(),
                     PWM_EmStop1IsHigh() ? 1 : 0, PWM_EmStop2IsHigh() ? 1 : 0);
             }
+        }
+        {
+            /* Advisory EI-диагностика: сэмпл 1 кГц, O(1), push безопасен в ISR. */
+            EI_DiagSample diag_s;
+            diag_s.i1_ma = ADC_GetI1_mA();
+            diag_s.i2_ma = ADC_GetI2_mA();
+            diag_s.ires_ma = ADC_GetIres_mA();
+            diag_s.id_ma = FOC_GetIdMeasured_mA();
+            diag_s.iq_ma = FOC_GetIqMeasured_mA();
+            diag_s.vbus_mv = ADC_GetVbus_mV();
+            diag_s.spd_rpm = ENC_GetSpeed_rpm();
+            diag_s.vd_q15 = FOC_GetVdInternal();
+            diag_s.vq_q15 = FOC_GetVqInternal();
+            (void)EI_Diag_PushSample(&ei_diag_ctx, &diag_s);
         }
     }
 }
@@ -808,7 +832,18 @@ int main(void) {
         .motor_set = cli_motor_set,
         .mapcap_command = cli_mapcap_command
     };
+    (void)EI_Diag_Init(&ei_diag_ctx, &ei_diag_cfg);
     while(1) {
+        if (EI_Diag_Poll(&ei_diag_ctx, EI_Diag_RuleBackend, NULL, &ei_diag_status) &&
+            ei_diag_status.level != ei_diag_last_level) {
+            ei_diag_last_level = ei_diag_status.level;
+            UART_SendTelemetry("@EID:lvl=%u:cls=%u:anom=%ld:fconf=%ld:win=%lu:drp=%lu:err=%lu\r\n",
+                (unsigned)ei_diag_status.level, (unsigned)ei_diag_status.last_class_id,
+                (long)(ei_diag_status.last_anomaly * 1000.0f), (long)(ei_diag_status.last_fault_conf * 1000.0f),
+                (unsigned long)ei_diag_status.windows_evaluated,
+                (unsigned long)ei_diag_status.dropped_samples,
+                (unsigned long)ei_diag_status.backend_errors);
+        }
 #if OEW_MAP_CAPTURE && OEW_MAP_L3
         char linebuf[1024];   /* mapload: 8 + 994 hex + NUL */
 #else

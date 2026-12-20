@@ -160,6 +160,86 @@ uint8_t EI_Diag_Poll(EI_DiagCtx *ctx, EI_DiagBackendFn backend,
     return evaluated;
 }
 
+int EI_Diag_RuleBackend(const EI_DiagCtx *ctx, size_t feature_count,
+                        EI_DiagRawScore *score_out, void *user_ctx)
+{
+    static const EI_DiagRuleCfg defaults = { 250.0f, 4.0f, 0.15f, 0.20f, 20000.0f };
+    const EI_DiagRuleCfg *cfg = (const EI_DiagRuleCfg *)user_ctx;
+    if (cfg == NULL) cfg = &defaults;
+    if (ctx == NULL || score_out == NULL) return 1;
+    if (feature_count < EI_DIAG_AXES || (feature_count % EI_DIAG_AXES) != 0U) return 1;
+
+    size_t frames = feature_count / EI_DIAG_AXES;
+    if (frames > EI_DIAG_MAX_WINDOW) frames = EI_DIAG_MAX_WINDOW;
+
+    score_out->anomaly_score = 0.0f;
+    score_out->fault_confidence = 0.0f;
+    score_out->top_class_id = 0U;
+
+    float mean[EI_DIAG_AXES], var[EI_DIAG_AXES], vmin[EI_DIAG_AXES], vmax[EI_DIAG_AXES];
+    float frame[EI_DIAG_AXES];
+    for (size_t a = 0U; a < EI_DIAG_AXES; ++a) { mean[a] = 0.0f; var[a] = 0.0f; vmin[a] = 0.0f; vmax[a] = 0.0f; }
+
+    for (size_t f = 0U; f < frames; ++f) {
+        if (EI_Diag_GetSignalData(ctx, f * EI_DIAG_AXES, EI_DIAG_AXES, frame) != 0) return 1;
+        for (size_t a = 0U; a < EI_DIAG_AXES; ++a) {
+            float x = frame[a];
+            if (!ei_is_finite(x)) return 1;
+            if (f == 0U || x < vmin[a]) vmin[a] = x;
+            if (f == 0U || x > vmax[a]) vmax[a] = x;
+            mean[a] += x;
+        }
+    }
+    for (size_t a = 0U; a < EI_DIAG_AXES; ++a) mean[a] /= (float)frames;
+    for (size_t f = 0U; f < frames; ++f) {
+        if (EI_Diag_GetSignalData(ctx, f * EI_DIAG_AXES, EI_DIAG_AXES, frame) != 0) return 1;
+        for (size_t a = 0U; a < EI_DIAG_AXES; ++a) {
+            float d = frame[a] - mean[a];
+            var[a] += d * d;
+        }
+    }
+    for (size_t a = 0U; a < EI_DIAG_AXES; ++a) var[a] /= (float)frames;
+
+    float abs_id = (vmax[3] > -vmin[3]) ? vmax[3] : -vmin[3];
+    float abs_iq = (vmax[4] > -vmin[4]) ? vmax[4] : -vmin[4];
+    int active = (abs_id >= cfg->active_iq_ma) || (abs_iq >= cfg->active_iq_ma);
+
+    int flat = 0;
+    if (active && cfg->flat_var_ma2 > 0.0f) {
+        for (size_t a = 0U; a < 3U; ++a) {
+            if (var[a] < cfg->flat_var_ma2) flat = 1;
+        }
+    }
+    int vbus_rip = 0;
+    if (mean[5] > 1.0f && cfg->vbus_ripple_max > 0.0f) {
+        vbus_rip = ((vmax[5] - vmin[5]) / mean[5]) > cfg->vbus_ripple_max;
+    }
+    int sat = 0;
+    if (cfg->imax_ma > 0.0f && cfg->sat_frac_max >= 0.0f) {
+        float lim = cfg->imax_ma * 0.95f;
+        size_t near = 0U;
+        for (size_t f = 0U; f < frames; ++f) {
+            if (EI_Diag_GetSignalData(ctx, f * EI_DIAG_AXES, EI_DIAG_AXES, frame) != 0) return 1;
+            float xd = frame[3];
+            float xq = frame[4];
+            float ad = (xd < 0.0f) ? -xd : xd;
+            float aq = (xq < 0.0f) ? -xq : xq;
+            if (ad >= lim || aq >= lim) near++;
+        }
+        sat = ((float)near / (float)frames) > cfg->sat_frac_max;
+    }
+
+    if (sat) { score_out->top_class_id = 3U; }
+    else if (flat) { score_out->top_class_id = 1U; }
+    else if (vbus_rip) { score_out->top_class_id = 2U; }
+
+    if (score_out->top_class_id != 0U) {
+        score_out->anomaly_score = 1.0f;
+        score_out->fault_confidence = 1.0f;
+    }
+    return 0;
+}
+
 int EI_Diag_GetSignalData(const EI_DiagCtx *ctx, size_t offset,
                           size_t length, float *out_ptr)
 {
