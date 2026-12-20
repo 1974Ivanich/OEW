@@ -72,6 +72,8 @@ static EI_DiagSample rule_sample(int mode, int f)
     if (mode == 1) { s.i1_ma = 1000; }
     if (mode == 2) { s.vbus_mv = (f & 1) ? 30000 : 48000; }
     if (mode == 3) { s.iq_ma = (f & 1) ? 19500 : 1000; }
+    if (mode == 4) { s.ires_ma = 2; }
+    if (mode == 5) { s.vbus_mv = (f & 1) ? 5 : 2; }
     return s;
 }
 
@@ -110,6 +112,8 @@ static void test_rule_backend(void)
     EI_DiagCtx c;
     EI_Diag_Init(&c, &rc);
     EI_DiagRawScore sc;
+    check("rule backend ignores flat Ires at symmetric load", run_rule_window(4, &cls, &lvl) == 1U && cls == 0U && lvl == (uint8_t)EI_DIAG_OK);
+    check("rule backend ignores vbus noise below 1 V", run_rule_window(5, &cls, &lvl) == 1U && cls == 0U);
     check("rule backend rejects bad feature count", EI_Diag_RuleBackend(&c, 5U, &sc, NULL) != 0);
     for (int f = 0; f < 16; ++f) { EI_DiagSample s = rule_sample(0, f); (void)EI_Diag_PushSample(&c, &s); }
     EI_DiagStatus st;

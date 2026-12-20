@@ -743,6 +743,9 @@ int main(void) {
     NVIC_EnableIRQ(TIM1_UP_TIM16_IRQn);   /* UIF → MapCapture_OnPeriod */
     /* SysTick ДО TIM6 (ревью main.c, п.4): TIM6 ISR использует sys_tick_ms —
      * иначе первые миллисекунды после старта TIM6 читают sys_tick_ms=0. */
+    /* EI_Diag_Init ДО TIM6: иначе ISR 1 кГц успевает позвать PushSample,
+     * пока EI_Diag_Init ещё делает memset контекста. */
+    (void)EI_Diag_Init(&ei_diag_ctx, &ei_diag_cfg);
     SysTick_Config(SystemCoreClock / 1000U);
     NVIC_SetPriority(SysTick_IRQn, 3);  /* ниже ADC(0)/TIM2(1)/TIM6(2) — п.17 */
     TIM6_Init_1kHz();
@@ -832,7 +835,6 @@ int main(void) {
         .motor_set = cli_motor_set,
         .mapcap_command = cli_mapcap_command
     };
-    (void)EI_Diag_Init(&ei_diag_ctx, &ei_diag_cfg);
     while(1) {
         if (EI_Diag_Poll(&ei_diag_ctx, EI_Diag_RuleBackend, NULL, &ei_diag_status) &&
             ei_diag_status.level != ei_diag_last_level) {

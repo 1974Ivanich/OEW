@@ -206,12 +206,16 @@ int EI_Diag_RuleBackend(const EI_DiagCtx *ctx, size_t feature_count,
 
     int flat = 0;
     if (active && cfg->flat_var_ma2 > 0.0f) {
-        for (size_t a = 0U; a < 3U; ++a) {
+        /* Только I1 и I2 (оси 0,1). Ires при симметричной нагрузке около
+         * нуля с малой дисперсией — это норма, а не залипание датчика. */
+        for (size_t a = 0U; a < 2U; ++a) {
             if (var[a] < cfg->flat_var_ma2) flat = 1;
         }
     }
+    /* Порог активной шины 1 В (как в observer.c: Vbus < 1 В — невалиден):
+     * иначе на обесточенной шине шум АЦП 2-5 мВ даёт (max-min)/mean > 0.15. */
     int vbus_rip = 0;
-    if (mean[5] > 1.0f && cfg->vbus_ripple_max > 0.0f) {
+    if (mean[5] > 1000.0f && cfg->vbus_ripple_max > 0.0f) {
         vbus_rip = ((vmax[5] - vmin[5]) / mean[5]) > cfg->vbus_ripple_max;
     }
     int sat = 0;
