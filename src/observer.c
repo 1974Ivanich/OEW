@@ -1,4 +1,5 @@
 #include "observer.h"
+#include "cordic_math.h"
 #include <stdint.h>
 
 static inline int32_t clamp_q15(int64_t x) {
@@ -27,6 +28,46 @@ void BEMF_Init(BEMFObserver *obs, int32_t r_mohm, int32_t l_uh, int32_t ts_us, i
     obs->current_glitch = 0;
     obs->emf_saturated = 0;
     obs->signal_valid = 0;
+    obs->Ld_uH = l_uh;
+    obs->Lq_uH = l_uh;
+    obs->prev_laa_uh = l_uh;
+    obs->prev_lbb_uh = l_uh;
+    obs->prev_lab_uh = 0;
+    obs->prev_L_valid = 0;
+    obs->salient_enabled = 0;
+}
+
+void BEMF_SetSalient(BEMFObserver *obs, int32_t ld_uh, int32_t lq_uh) {
+    obs->prev_L_valid = 0;
+    if(ld_uh <= 0 || lq_uh <= 0) {
+        obs->salient_enabled = 0;
+        obs->Ld_uH = obs->L_uH;
+        obs->Lq_uH = obs->L_uH;
+        return;
+    }
+    obs->Ld_uH = ld_uh;
+    obs->Lq_uH = lq_uh;
+    obs->L_uH = (int32_t)(((int64_t)ld_uh + (int64_t)lq_uh) / 2);
+    obs->salient_enabled = (ld_uh != lq_uh) ? 1U : 0U;
+}
+
+static void salient_inductance_ab(int32_t ld_uh, int32_t lq_uh, int32_t theta_e_q31,
+                                  int32_t *laa_uh, int32_t *lbb_uh, int32_t *lab_uh) {
+    /* L_ab(theta) = L_avg * I + L_diff * [[cos(2*theta), sin(2*theta)],
+     *                                     [sin(2*theta), -cos(2*theta)]]
+     * where L_avg = (Ld + Lq)/2, L_diff = (Ld - Lq)/2.
+     * In Q1.31 (2^32 = 2*pi), modular 2*theta is (uint32_t)theta_e_q31 << 1. */
+    int32_t two_theta_q31 = (int32_t)((uint32_t)theta_e_q31 << 1);
+    int32_t sin2_q15 = 0;
+    int32_t cos2_q15 = 0;
+    CORDIC_SinCos(two_theta_q31, &sin2_q15, &cos2_q15);
+
+    int64_t l_sum  = (int64_t)ld_uh + (int64_t)lq_uh;
+    int64_t l_diff = (int64_t)ld_uh - (int64_t)lq_uh;
+
+    *laa_uh = (int32_t)((l_sum * 32768 + l_diff * cos2_q15) / 65536);
+    *lbb_uh = (int32_t)((l_sum * 32768 - l_diff * cos2_q15) / 65536);
+    *lab_uh = (int32_t)((l_diff * sin2_q15) / 65536);
 }
 
 void BEMF_Update(BEMFObserver *obs, int32_t valpha, int32_t vbeta, int32_t ia_ma, int32_t ib_ma) {
@@ -117,6 +158,108 @@ void BEMF_Update(BEMFObserver *obs, int32_t valpha, int32_t vbeta, int32_t ia_ma
 
     obs->prev_ia_ma = ia_ma;
     obs->prev_ib_ma = ib_ma;
+}
+
+void BEMF_UpdateSalient(BEMFObserver *obs, int32_t valpha, int32_t vbeta,
+                        int32_t ia_ma, int32_t ib_ma, int32_t theta_e_q31) {
+    if(!obs->salient_enabled) {
+        BEMF_Update(obs, valpha, vbeta, ia_ma, ib_ma);
+        return;
+    }
+
+    int32_t laa_uh, lbb_uh, lab_uh;
+    salient_inductance_ab(obs->Ld_uH, obs->Lq_uH, theta_e_q31,
+                          &laa_uh, &lbb_uh, &lab_uh);
+
+    if(!obs->prev_valid) {
+        obs->prev_ia_ma = ia_ma;
+        obs->prev_ib_ma = ib_ma;
+        obs->prev_laa_uh = laa_uh;
+        obs->prev_lbb_uh = lbb_uh;
+        obs->prev_lab_uh = lab_uh;
+        obs->prev_L_valid = 1;
+        obs->emf_alpha = 0;
+        obs->emf_beta = 0;
+        obs->prev_valid = 1;
+        return;
+    }
+
+    int32_t dia_ma = ia_ma - obs->prev_ia_ma;
+    int32_t dib_ma = ib_ma - obs->prev_ib_ma;
+
+    /* Outlier gate использует min(Ld, Lq), чтобы не отбрасывать валидный dI/dt по оси d. */
+    {
+        int32_t l_min = (obs->Ld_uH < obs->Lq_uH) ? obs->Ld_uH : obs->Lq_uH;
+        int32_t di_phys = (l_min > 0)
+            ? (int32_t)(((int64_t)obs->Vdc_mV * obs->Ts_us) / l_min) : 0;
+        int32_t di_glitch = (di_phys > 0) ? (di_phys * 2) : 5000;
+        if(dia_ma > di_glitch || dia_ma < -di_glitch ||
+           dib_ma > di_glitch || dib_ma < -di_glitch) {
+            obs->current_glitch = 1;
+            obs->signal_valid = 0;
+            obs->emf_alpha = 0;
+            obs->emf_beta = 0;
+            obs->prev_ia_ma = ia_ma;
+            obs->prev_ib_ma = ib_ma;
+            obs->prev_laa_uh = laa_uh;
+            obs->prev_lbb_uh = lbb_uh;
+            obs->prev_lab_uh = lab_uh;
+            obs->prev_L_valid = 1;
+            obs->dia_f_ma = 0;
+            obs->dib_f_ma = 0;
+            return;
+        }
+    }
+
+    obs->dia_f_ma += (dia_ma - obs->dia_f_ma) >> 2;
+    obs->dib_f_ma += (dib_ma - obs->dib_f_ma) >> 2;
+
+    if(obs->Vdc_mV < 1000) {
+        obs->prev_ia_ma = ia_ma;
+        obs->prev_ib_ma = ib_ma;
+        obs->prev_laa_uh = laa_uh;
+        obs->prev_lbb_uh = lbb_uh;
+        obs->prev_lab_uh = lab_uh;
+        obs->prev_L_valid = 1;
+        obs->emf_alpha = 0;
+        obs->emf_beta = 0;
+        obs->signal_valid = 0;
+        return;
+    }
+
+    int32_t dlaa_uh = obs->prev_L_valid ? (laa_uh - obs->prev_laa_uh) : 0;
+    int32_t dlbb_uh = obs->prev_L_valid ? (lbb_uh - obs->prev_lbb_uh) : 0;
+    int32_t dlab_uh = obs->prev_L_valid ? (lab_uh - obs->prev_lab_uh) : 0;
+
+    int64_t denom_r = 1000 * (int64_t)obs->Vdc_mV;
+    int64_t denom_l = (int64_t)obs->Ts_us * (int64_t)obs->Vdc_mV;
+
+    int64_t r_ia = ((int64_t)obs->R_mOhm * ia_ma * 32768) / denom_r;
+    int64_t r_ib = ((int64_t)obs->R_mOhm * ib_ma * 32768) / denom_r;
+
+    /* Полная производная d(L(theta)*I)/dt = L(theta)*dI/dt + (dL/dt)*I. */
+    int64_t l_di_a = (((int64_t)laa_uh * obs->dia_f_ma + (int64_t)lab_uh * obs->dib_f_ma) * 32768) / denom_l;
+    int64_t l_di_b = (((int64_t)lab_uh * obs->dia_f_ma + (int64_t)lbb_uh * obs->dib_f_ma) * 32768) / denom_l;
+
+    int64_t dl_i_a = (((int64_t)dlaa_uh * ia_ma + (int64_t)dlab_uh * ib_ma) * 32768) / denom_l;
+    int64_t dl_i_b = (((int64_t)dlab_uh * ia_ma + (int64_t)dlbb_uh * ib_ma) * 32768) / denom_l;
+
+    int64_t e_alpha = (int64_t)valpha - r_ia - l_di_a - dl_i_a;
+    int64_t e_beta  = (int64_t)vbeta  - r_ib - l_di_b - dl_i_b;
+
+    obs->emf_saturated = (e_alpha > 32767 || e_alpha < -32768 ||
+                          e_beta  > 32767 || e_beta  < -32768) ? 1U : 0U;
+    obs->emf_alpha = clamp_q15(e_alpha);
+    obs->emf_beta  = clamp_q15(e_beta);
+    obs->current_glitch = 0U;
+    obs->signal_valid = (obs->emf_saturated || obs->current_glitch) ? 0U : 1U;
+
+    obs->prev_ia_ma = ia_ma;
+    obs->prev_ib_ma = ib_ma;
+    obs->prev_laa_uh = laa_uh;
+    obs->prev_lbb_uh = lbb_uh;
+    obs->prev_lab_uh = lab_uh;
+    obs->prev_L_valid = 1;
 }
 
 uint8_t BEMF_IsValid(const BEMFObserver *obs) {
