@@ -19,6 +19,7 @@
 #include "map_artifact_decoder.h"
 #include "telemetry_format.h"   /* FOC_TELEMETRY_FMT — общий с тестом бюджета */
 #include "ei_diag.h"            /* advisory-диагностика, только советует */
+#include "run_monitor.h"       /* классификация режимов и счётчик ресурса */
 
 #ifndef OEW_MAP_CAPTURE
 #define OEW_MAP_CAPTURE 0   /* commissioning only: 1 — включает команду mc= */
@@ -233,6 +234,9 @@ static const EI_DiagConfig ei_diag_cfg = {
     .anomaly_warn_thresh = 0.5f, .anomaly_derate_thresh = 1.5f,
     .fault_conf_thresh = 0.8f, .consec_required = 2U
 };
+/* Классификация режимов и счётчик ресурса (advisory, RAM). */
+static RunMonCtx runmon_ctx;
+static RunMonState runmon_last_state = RUNMON_IDLE;
 #if OEW_MAP_CAPTURE && OEW_MAP_L3
 static MapBuilderQualification mapcap_qualification;
 static uint32_t mapcap_builder_profile_id = 0u;
@@ -286,6 +290,13 @@ void TIM6_DAC_IRQHandler(void) {
             diag_s.vd_q15 = FOC_GetVdInternal();
             diag_s.vq_q15 = FOC_GetVqInternal();
             (void)EI_Diag_PushSample(&ei_diag_ctx, &diag_s);
+            {
+                RunMonSample rm_s;
+                rm_s.spd_rpm = diag_s.spd_rpm;
+                rm_s.iq_ma = diag_s.iq_ma;
+                rm_s.id_ma = diag_s.id_ma;
+                (void)RunMon_Update(&runmon_ctx, &rm_s);
+            }
         }
     }
 }
@@ -746,6 +757,7 @@ int main(void) {
     /* EI_Diag_Init ДО TIM6: иначе ISR 1 кГц успевает позвать PushSample,
      * пока EI_Diag_Init ещё делает memset контекста. */
     (void)EI_Diag_Init(&ei_diag_ctx, &ei_diag_cfg);
+    RunMon_Init(&runmon_ctx, NULL);
     SysTick_Config(SystemCoreClock / 1000U);
     NVIC_SetPriority(SysTick_IRQn, 3);  /* ниже ADC(0)/TIM2(1)/TIM6(2) — п.17 */
     TIM6_Init_1kHz();
@@ -836,6 +848,16 @@ int main(void) {
         .mapcap_command = cli_mapcap_command
     };
     while(1) {
+        {
+            RunMonState rms = runmon_ctx.state;
+            if (rms != runmon_last_state) {
+                runmon_last_state = rms;
+                UART_SendTelemetry("@RS:st=%u:cyc=%lu:run=%lu:stall=%lu:ovl=%lu:i2t=%lu\r\n",
+                    (unsigned)rms, (unsigned long)runmon_ctx.cycles, (unsigned long)runmon_ctx.run_ms,
+                    (unsigned long)runmon_ctx.stall_ms_total, (unsigned long)runmon_ctx.overload_ms,
+                    (unsigned long)(runmon_ctx.i2t_ma2ms / 1000000000ULL));
+            }
+        }
         if (EI_Diag_Poll(&ei_diag_ctx, EI_Diag_RuleBackend, NULL, &ei_diag_status) &&
             ei_diag_status.level != ei_diag_last_level) {
             ei_diag_last_level = ei_diag_status.level;
