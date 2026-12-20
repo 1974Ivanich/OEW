@@ -54,6 +54,12 @@ int main(void)
     feed(&c, 300, 500, 7000);
     check("overload_ms counts |Iq| >= iq_overload_ma", c.overload_ms > 0U);
 
+    {
+        RunMonSnapshot snap;
+        RunMon_Snapshot(&c, &snap);
+        check("snapshot copies state and counters", snap.state == c.state && snap.cycles == c.cycles && snap.run_ms == c.run_ms && snap.i2t_ma2ms == c.i2t_ma2ms);
+    }
+
     /* Ветка после перезагрузки: Init сбрасывает накопленное. */
     RunMon_Init(&c, NULL);
     check("re-init clears counters", c.cycles == 0U && c.run_ms == 0U && c.stall_ms_total == 0U && c.overload_ms == 0U && c.i2t_ma2ms == 0U);

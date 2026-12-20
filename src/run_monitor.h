@@ -54,9 +54,22 @@ typedef struct {
     uint8_t inited;
 } RunMonCtx;
 
+/* Согласованный снимок для чтения из main() при работающем ISR-писателе:
+ * 32-битные поля читаются атомарно, 64-битное i2t_ma2ms — с повтором hi/lo,
+ * пока значение не перестанет меняться между двумя чтениями. */
+typedef struct {
+    RunMonState state;
+    uint32_t cycles;
+    uint32_t run_ms;
+    uint32_t stall_ms_total;
+    uint32_t overload_ms;
+    uint64_t i2t_ma2ms;
+} RunMonSnapshot;
+
 /* Нулевые поля cfg заменяются значениями по умолчанию. */
 void RunMon_Init(RunMonCtx *ctx, const RunMonCfg *cfg);
 /* Один вызов = 1 мс. Возвращает текущее подтверждённое состояние. */
 RunMonState RunMon_Update(RunMonCtx *ctx, const RunMonSample *s);
+void RunMon_Snapshot(const RunMonCtx *ctx, RunMonSnapshot *out);
 
 #endif

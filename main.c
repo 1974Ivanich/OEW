@@ -849,13 +849,14 @@ int main(void) {
     };
     while(1) {
         {
-            RunMonState rms = runmon_ctx.state;
-            if (rms != runmon_last_state) {
-                runmon_last_state = rms;
+            RunMonSnapshot rms;
+            RunMon_Snapshot(&runmon_ctx, &rms);
+            if (rms.state != runmon_last_state) {
+                runmon_last_state = rms.state;
                 UART_SendTelemetry("@RS:st=%u:cyc=%lu:run=%lu:stall=%lu:ovl=%lu:i2t=%lu\r\n",
-                    (unsigned)rms, (unsigned long)runmon_ctx.cycles, (unsigned long)runmon_ctx.run_ms,
-                    (unsigned long)runmon_ctx.stall_ms_total, (unsigned long)runmon_ctx.overload_ms,
-                    (unsigned long)(runmon_ctx.i2t_ma2ms / 1000000000ULL));
+                    (unsigned)rms.state, (unsigned long)rms.cycles, (unsigned long)rms.run_ms,
+                    (unsigned long)rms.stall_ms_total, (unsigned long)rms.overload_ms,
+                    (unsigned long)(rms.i2t_ma2ms / 1000000000ULL));
             }
         }
         if (EI_Diag_Poll(&ei_diag_ctx, EI_Diag_RuleBackend, NULL, &ei_diag_status) &&

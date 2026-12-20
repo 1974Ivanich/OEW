@@ -30,6 +30,22 @@ static RunMonState rm_classify(const RunMonCfg *c, const RunMonSample *s)
     return ((s->iq_ma > 0) == (s->spd_rpm > 0)) ? RUNMON_MOTORING : RUNMON_REGEN;
 }
 
+void RunMon_Snapshot(const RunMonCtx *ctx, RunMonSnapshot *out)
+{
+    if (ctx == NULL || out == NULL) return;
+    for (uint32_t attempt = 0U; attempt < 3U; ++attempt) {
+        uint64_t h1 = ctx->i2t_ma2ms;
+        out->state = ctx->state;
+        out->cycles = ctx->cycles;
+        out->run_ms = ctx->run_ms;
+        out->stall_ms_total = ctx->stall_ms_total;
+        out->overload_ms = ctx->overload_ms;
+        uint64_t h2 = ctx->i2t_ma2ms;
+        if (h1 == h2) { out->i2t_ma2ms = h1; return; }
+    }
+    out->i2t_ma2ms = ctx->i2t_ma2ms;
+}
+
 RunMonState RunMon_Update(RunMonCtx *ctx, const RunMonSample *s)
 {
     if (ctx == NULL || s == NULL || !ctx->inited) return RUNMON_IDLE;
