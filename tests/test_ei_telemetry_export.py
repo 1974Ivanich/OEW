@@ -94,20 +94,40 @@ class TestEiTelemetryExport(unittest.TestCase):
             inp = tmp_path / "log.txt"
             inp.write_text("\n".join(lines) + "\n", encoding="utf-8")
             out_dir = tmp_path / "windows"
+            key = "cli-secret-key"
             rc = main([
                 str(inp), "-o", str(out_dir),
                 "--window-samples", "4", "--stride-samples", "2",
-                "--label", "healthy",
+                "--label", "healthy", "--hmac-key", key,
             ])
             self.assertEqual(rc, 0)
-            self.assertTrue((out_dir / "healthy.0000.json").exists())
+            w0 = out_dir / "healthy.0000.json"
+            self.assertTrue(w0.exists())
             self.assertTrue((out_dir / "healthy.0001.json").exists())
+
+            # Verify HMAC directly against the exact serialized file bytes on disk.
+            raw_text = w0.read_text(encoding="utf-8").strip()
+            parsed = json.loads(raw_text)
+            sig = parsed["signature"]
+            unsigned_text = raw_text.replace(f'"signature":"{sig}"', f'"signature":"{"0" * 64}"', 1)
+            expected_sig = hmac.new(
+                key.encode("utf-8"),
+                unsigned_text.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            self.assertEqual(sig, expected_sig)
 
             csv_path = tmp_path / "single.csv"
             write_ei_csv(ds, csv_path)
             csv_lines = csv_path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(csv_lines), 7)
             self.assertTrue(csv_lines[0].startswith("timestamp,I1,I2,"))
+
+    def test_axis_parity_with_c_header(self) -> None:
+        header = (Path(__file__).resolve().parent.parent / "src" / "ei_diag.h").read_text(encoding="utf-8")
+        self.assertIn(f"#define EI_DIAG_AXES        {len(FOC_SENSORS)}U", header)
+        for idx, (name, _) in enumerate(FOC_SENSORS):
+            self.assertIn(f"[{idx}]={name}", header)
 
 
 if __name__ == "__main__":

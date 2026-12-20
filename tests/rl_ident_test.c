@@ -70,7 +70,15 @@ static void test_hfi_fft_isotropic_and_invalid(void)
     check("HFI isotropic valid", RL_HfiAnalyzeInvL(inv_l, &res) == 1U && res.valid == 1U);
     check("HFI isotropic Ld == L", near_rel(res.ld_h, l_iso, 1.0e-3f));
     check("HFI isotropic Lq == L", near_rel(res.lq_h, l_iso, 1.0e-3f));
-    check("HFI isotropic a2 near zero", res.a2_inv_h < 1.0e-3f);
+    check("HFI isotropic a2 near zero (< 1e-6 * a0)", res.a2_inv_h < res.a0_inv_h * 1.0e-6f);
+
+    /* Tiny saliency (a2 = 1e-5 -> c2^2 + s2^2 = 2.5e-11) checks rl_sqrt accuracy at small x. */
+    for (uint32_t k = 0U; k < RL_HFI_SAMPLES; ++k) {
+        double theta = (2.0 * PI_D * (double)k) / (double)RL_HFI_SAMPLES;
+        inv_l[k] = 1.0f + 1.0e-5f * (float)cos(2.0 * theta);
+    }
+    check("HFI weak saliency valid", RL_HfiAnalyzeInvL(inv_l, &res) == 1U && res.valid == 1U);
+    check("HFI weak saliency a2 accurate at 1e-5 (within 1%)", near_rel(res.a2_inv_h, 1.0e-5f, 1.0e-2f));
 
     /* Non-positive sample must fail closed. */
     inv_l[7] = 0.0f;

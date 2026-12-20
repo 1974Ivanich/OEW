@@ -207,6 +207,26 @@ def build_ei_json(
     }
 
 
+def encode_ei_json(
+    ds: TelemetryDataset,
+    *,
+    device_name: str = "OEW-BENCH",
+    device_type: str = "OEW-STM32G474RE",
+    hmac_key: str | None = None,
+) -> str:
+    """Serialize Edge Impulse Data Acquisition v1 JSON using exact signed bytes."""
+    doc = build_ei_json(
+        ds,
+        device_name=device_name,
+        device_type=device_type,
+        hmac_key=hmac_key,
+    )
+    if hmac_key:
+        # Must match the exact compact serialization used when computing HMAC.
+        return json.dumps(doc, separators=(",", ":")) + "\n"
+    return json.dumps(doc, indent=2) + "\n"
+
+
 def write_ei_csv(ds: TelemetryDataset, path: Path) -> None:
     t0 = ds.timestamps_ms[0]
     with path.open("w", newline="", encoding="utf-8") as fh:
@@ -267,24 +287,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         for idx, win in enumerate(windows):
             out_path = args.output / f"{args.label}.{idx:04d}.{ext}"
             if args.output_format == "json":
-                doc = build_ei_json(
+                text = encode_ei_json(
                     win,
                     device_name=args.device_name,
                     device_type=args.device_type,
                     hmac_key=args.hmac_key,
                 )
-                out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+                out_path.write_text(text, encoding="utf-8")
             else:
                 write_ei_csv(win, out_path)
     else:
         if args.output_format == "json":
-            doc = build_ei_json(
+            text = encode_ei_json(
                 ds,
                 device_name=args.device_name,
                 device_type=args.device_type,
                 hmac_key=args.hmac_key,
             )
-            args.output.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            args.output.write_text(text, encoding="utf-8")
         else:
             write_ei_csv(ds, args.output)
     return 0

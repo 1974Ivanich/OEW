@@ -42,8 +42,14 @@ static float rl_clamp(float x, float lo, float hi)
 static float rl_sqrt(float x)
 {
     if (x <= 0.0f || !rl_is_finite(x)) return 0.0f;
-    float r = (x > 1.0f) ? x : 1.0f;
-    for (int i = 0; i < 16; ++i) {
+    /* IEEE-754 exponent-halving initial guess (strict-aliasing safe),
+     * followed by 6 Newton iterations: full 24-bit accuracy across 1e-36..1e+36. */
+    uint32_t u = 0U;
+    memcpy(&u, &x, sizeof(u));
+    u = (u >> 1) + 0x1FC00000U;
+    float r = 0.0f;
+    memcpy(&r, &u, sizeof(r));
+    for (int i = 0; i < 6; ++i) {
         r = 0.5f * (r + x / r);
     }
     return r;
