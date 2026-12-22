@@ -272,6 +272,7 @@ def analyze_pwm_signals(
 
     metrics: Dict[str, float] = {
         "samplerate_hz": fs_hz,
+        "la_step_us": us_per_sample,
         "complete_periods": float(len(periods_us)),
         "period_mean_us": period_mean,
         "period_spread_us": period_spread,
@@ -306,14 +307,14 @@ def analyze_pwm_signals(
         "period-to-period window 111 spread (§7.5)",
     ))
 
-    # 3. Window 111 centering on HIN_U pulse (valley CNT=0 symmetry in center-aligned PWM mode 1).
+    # 3. Window 111 centering on the HIN_U high pulse. Does NOT prove CNT=0/valley (§9.3).
     ctr_ok = center_offset_max <= c.center_tol_frac
     checks.append(CheckItem(
-        "win111.centered_in_valley",
+        "win111.centered_on_hin_u",
         "PASS" if ctr_ok else "FALSIFIED",
         center_offset_max,
         f"<= {c.center_tol_frac:.3f} Ts",
-        "offset between '111' center and HIN_U high-pulse center (§7.3)",
+        "offset between '111' center and HIN_U high-pulse center (§7.3); valley CNT=0 not proven (§9.3)",
     ))
 
     # 4. Optional CCR/ARR geometry checks (§3 & §11.3).
@@ -323,7 +324,7 @@ def analyze_pwm_signals(
         w_ok = abs(win111_mean - exp_111_us) <= c.window_tol_us
         checks.append(CheckItem(
             "win111.duration_vs_ccr",
-            "PASS" if w_ok else "FALSIFIED",
+            "PASS" if w_ok else "INCONCLUSIVE",
             win111_mean,
             f"{exp_111_us:.2f} +/- {c.window_tol_us:.2f} us",
             "2*min(CCR)/f_cnt (§3)",

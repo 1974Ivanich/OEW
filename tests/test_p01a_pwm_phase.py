@@ -100,15 +100,17 @@ class TestP01aPwmPhase(unittest.TestCase):
         rep = analyze_pwm_signals(8_000_000.0, sig, P01aConfig())
         self.assertEqual(rep.verdict, "INCONCLUSIVE")
 
-    def test_mismatched_ccr_window_is_falsified(self) -> None:
-        # Actual CCR=(470,515,515) -> 94 us, but claimed CCR=(300,515,515) -> 60 us -> FALSIFIED.
+    def test_mismatched_ccr_window_is_inconclusive(self) -> None:
+        # Actual CCR=(470,515,515) -> 94 us, but claimed CCR=(300,515,515) -> 60 us:
+        # §7 table: states not matching any CCR set -> INCONCLUSIVE.
         sig = _synth_center_aligned_pwm(ccr=(470, 515, 515), deadtime_ns=0.0)
         cfg = P01aConfig(arr=999, ccr_u=300, ccr_v=515, ccr_w=515)
         rep = analyze_pwm_signals(8_000_000.0, sig, cfg)
-        self.assertEqual(rep.verdict, "FALSIFIED")
+        self.assertEqual(rep.verdict, "INCONCLUSIVE")
         self.assertTrue(
-            any(c.name == "win111.duration_vs_ccr" and c.status == "FALSIFIED" for c in rep.checks)
+            any(c.name == "win111.duration_vs_ccr" and c.status == "INCONCLUSIVE" for c in rep.checks)
         )
+        self.assertAlmostEqual(rep.metrics["la_step_us"], 0.125, delta=1e-9)
 
     def test_cli_sr_roundtrip_and_deadtime_measurement(self) -> None:
         sig = _synth_center_aligned_pwm(ccr=(470, 515, 515), deadtime_ns=1500.0)
