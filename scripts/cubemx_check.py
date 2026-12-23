@@ -72,13 +72,15 @@ EXPECTED_TIM = {
     "TIM2.Prescaler": "169",
 }
 
-# ── 3. Ожидаемые каналы ADC1..ADC4 (TZ_CURRENT_CHANNELS_4_ADC.md) ──────────
-EXPECTED_ADC_CHANNELS = {
-    "ADC1": {1},     # PA0  -> Ia
-    "ADC2": {2, 5},  # PA1  -> Ib, PC4 -> VBUS
-    "ADC3": {5},     # PB13 -> Ic
-    "ADC4": {4},     # PB14 -> Ibus
+# ── 3. Ожидаемые каналы ADC1..ADC4 по рангам (TZ_CURRENT_CHANNELS_4_ADC.md) ─
+EXPECTED_ADC_RANKS = {
+    "ADC1": [1],     # Rank1: PA0  -> Ia
+    "ADC2": [2, 5],  # Rank1: PA1  -> Ib, Rank2: PC4 -> VBUS
+    "ADC3": [5],     # Rank1: PB13 -> Ic
+    "ADC4": [4],     # Rank1: PB14 -> Ibus
 }
+EXPECTED_ADC_TRIG = "ADC_EXTERNALTRIG_T1_TRGO"
+EXPECTED_ADC_SMP = "ADC_SAMPLETIME_640CYCLES_5"
 
 # ── 4. Ожидаемое тактирование (main.c: PLLCFGR) ────────────────────────────
 EXPECTED_CLOCK = {
@@ -261,17 +263,24 @@ def parse_mx(gen_path: str) -> dict:
     if m2:
         result["TIM2.Prescaler"] = m2.group(1).strip()
 
-    # ADC1..ADC4 каналы: парсим каждую MX_ADC{n}_Init отдельно из adc.c
+    # ADC1..ADC4: парсим каждую MX_ADC{n}_Init отдельно (ранги, триггер, SMP)
     adc_src = result.get("adc.c", "")
-    for adc_name in EXPECTED_ADC_CHANNELS:
+    for adc_name in EXPECTED_ADC_RANKS:
         ma = re.search(rf"void MX_{adc_name}_Init\(void\)\s*\{{(.*?)\n\}}", adc_src, re.S)
         if ma:
             body = ma.group(1)
-            chans = {int(cm.group(1)) for cm in re.finditer(r"ADC_CHANNEL_(\d+)", body)}
-            result[f"{adc_name}.CHANNELS"] = chans
+            chans = [int(cm.group(1)) for cm in re.finditer(r"sConfig\.Channel\s*=\s*ADC_CHANNEL_(\d+)\s*;", body)]
+            ranks = [int(rm.group(1)) for rm in re.finditer(r"sConfig\.Rank\s*=\s*ADC_REGULAR_RANK_(\d+)\s*;", body)]
+            if len(ranks) == len(chans) and ranks:
+                ordered = [ch for _, ch in sorted(zip(ranks, chans))]
+            else:
+                ordered = chans
+            result[f"{adc_name}.RANKS"] = ordered
             et = re.search(r"ExternalTrigConv\s*=\s*([^;]+);", body)
             if et:
                 result[f"{adc_name}.ExternalTrigConv"] = et.group(1).strip()
+            smps = [sm.group(1).strip() for sm in re.finditer(r"sConfig\.SamplingTime\s*=\s*([^;]+);", body)]
+            result[f"{adc_name}.SamplingTime"] = smps
 
     # Тактирование: SystemClock_Config в main.c (CubeMX-шаблон).
     # CMSIS-only проект: CubeMX НЕ генерирует main.c (в gen/Src его нет) —
@@ -347,19 +356,36 @@ def check_values(mx: dict, fails: list) -> int:
         print(f"    {key}: ожид {exp!r} → код {act_n!r}")
         if act_n != exp:
             fails.append(f"  VALUE {key}: ожидалось {exp!r}, код {act_n!r}")
-    # ADC1..ADC4 каналы раздельно
-    for adc_name, exp_chans in EXPECTED_ADC_CHANNELS.items():
-        chans = mx.get(f"{adc_name}.CHANNELS")
-        if chans is None:
+    # ADC1..ADC4 раздельно: порядок рангов, ExternalTrigConv, SamplingTime
+    for adc_name, exp_ranks in EXPECTED_ADC_RANKS.items():
+        act_ranks = mx.get(f"{adc_name}.RANKS")
+        if act_ranks is None:
             fails.append(f"  {adc_name}: MX_{adc_name}_Init не найден в adc.c")
             continue
-        if chans != exp_chans:
+        if act_ranks != exp_ranks:
             fails.append(
-                f"  {adc_name}: ожидались каналы {sorted(exp_chans)}, "
-                f"в коде {sorted(chans)}"
+                f"  {adc_name}: ожидались ранги {exp_ranks}, в коде {act_ranks}"
             )
         else:
-            print(f"    {adc_name} каналы: {sorted(chans)} — OK")
+            print(f"    {adc_name} ранги: {act_ranks} — OK")
+
+        act_trig = mx.get(f"{adc_name}.ExternalTrigConv")
+        if act_trig != EXPECTED_ADC_TRIG:
+            fails.append(
+                f"  {adc_name}.ExternalTrigConv: ожидалось {EXPECTED_ADC_TRIG!r}, "
+                f"в коде {act_trig!r}"
+            )
+        else:
+            print(f"    {adc_name}.ExternalTrigConv: {act_trig} — OK")
+
+        act_smps = mx.get(f"{adc_name}.SamplingTime") or []
+        if len(act_smps) != len(exp_ranks) or any(s != EXPECTED_ADC_SMP for s in act_smps):
+            fails.append(
+                f"  {adc_name}.SamplingTime: ожидалось {len(exp_ranks)}×{EXPECTED_ADC_SMP!r}, "
+                f"в коде {act_smps!r}"
+            )
+        else:
+            print(f"    {adc_name}.SamplingTime: {act_smps} — OK")
     # тактирование
     for key, exp in EXPECTED_CLOCK.items():
         if key == "SYSCLK":
