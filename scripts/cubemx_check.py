@@ -37,13 +37,14 @@ CUBEMX_EXE = r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeMX\STM32Cu
 DEFAULT_CSV = os.path.join(PROJECT_DIR, "logs", "cubemx_pinout.csv")
 DEFAULT_GEN = os.path.join(PROJECT_DIR, "logs", "cube_gen")
 
-# ── 1. Ожидаемая распиновка (эталон) ───────────────────────────────────────
+# ── 1. Ожидаемая распиновка (эталон, TZ_CURRENT_CHANNELS_4_ADC.md) ─────────
 EXPECTED_PINS = {
     "PC0": "TIM1_CH1", "PA7": "TIM1_CH1N", "PC1": "TIM1_CH2", "PB0": "TIM1_CH2N",
     "PC2": "TIM1_CH3", "PB1": "TIM1_CH3N",
     "PC6": "TIM8_CH1", "PC10": "TIM8_CH1N", "PC7": "TIM8_CH2", "PC11": "TIM8_CH2N",
     "PC8": "TIM8_CH3", "PC12": "TIM8_CH3N",
-    "PA0": "ADC2_IN1", "PA1": "ADC2_IN2", "PA6": "ADC2_IN3", "PC4": "ADC2_IN5",
+    "PA0": "ADC1_IN1", "PA1": "ADC2_IN2", "PB13": "ADC3_IN5", "PB14": "ADC4_IN4",
+    "PC4": "ADC2_IN5",
     "PA2": "USART2_TX", "PA3": "USART2_RX",
     "PB4": "GPIO_Output", "PB5": "GPIO_Output", "PB6": "GPIO_Output",
     "PA15": "TIM2_CH1",
@@ -71,8 +72,13 @@ EXPECTED_TIM = {
     "TIM2.Prescaler": "169",
 }
 
-# ── 3. Ожидаемые ADC2 injected-каналы (из adc.c: adc2_read 1,2,3,5 + JSQR) ──
-EXPECTED_ADC2_INJECTED = {1, 2, 3, 5}   # IN1=PA0, IN2=PA1, IN3=PA6, IN5=PC4
+# ── 3. Ожидаемые каналы ADC1..ADC4 (TZ_CURRENT_CHANNELS_4_ADC.md) ──────────
+EXPECTED_ADC_CHANNELS = {
+    "ADC1": {1},     # PA0  -> Ia
+    "ADC2": {2, 5},  # PA1  -> Ib, PC4 -> VBUS
+    "ADC3": {5},     # PB13 -> Ic
+    "ADC4": {4},     # PB14 -> Ibus
+}
 
 # ── 4. Ожидаемое тактирование (main.c: PLLCFGR) ────────────────────────────
 EXPECTED_CLOCK = {
@@ -255,20 +261,17 @@ def parse_mx(gen_path: str) -> dict:
     if m2:
         result["TIM2.Prescaler"] = m2.group(1).strip()
 
-    # ADC2 injected: JSQR из adc.c — ищем 4 канала
+    # ADC1..ADC4 каналы: парсим каждую MX_ADC{n}_Init отдельно из adc.c
     adc_src = result.get("adc.c", "")
-    jsqr = re.search(r"ADC2->JSQR\s*=\s*([^;]+);", adc_src)
-    if jsqr:
-        result["ADC2.JSQR"] = jsqr.group(1).strip()
-    # каналы: ищем ADC_CHANNEL_x в injected секции
-    chans = set()
-    for cm in re.finditer(r"ADC_CHANNEL_(\d+)", adc_src):
-        chans.add(int(cm.group(1)))
-    result["ADC2.CHANNELS"] = chans
-    # ExternalTrigConv
-    et = re.search(r"ExternalTrigConv\s*=\s*([^;]+);", adc_src)
-    if et:
-        result["ADC2.ExternalTrigConv"] = et.group(1).strip()
+    for adc_name in EXPECTED_ADC_CHANNELS:
+        ma = re.search(rf"void MX_{adc_name}_Init\(void\)\s*\{{(.*?)\n\}}", adc_src, re.S)
+        if ma:
+            body = ma.group(1)
+            chans = {int(cm.group(1)) for cm in re.finditer(r"ADC_CHANNEL_(\d+)", body)}
+            result[f"{adc_name}.CHANNELS"] = chans
+            et = re.search(r"ExternalTrigConv\s*=\s*([^;]+);", body)
+            if et:
+                result[f"{adc_name}.ExternalTrigConv"] = et.group(1).strip()
 
     # Тактирование: SystemClock_Config в main.c (CubeMX-шаблон).
     # CMSIS-only проект: CubeMX НЕ генерирует main.c (в gen/Src его нет) —
@@ -344,16 +347,19 @@ def check_values(mx: dict, fails: list) -> int:
         print(f"    {key}: ожид {exp!r} → код {act_n!r}")
         if act_n != exp:
             fails.append(f"  VALUE {key}: ожидалось {exp!r}, код {act_n!r}")
-    # ADC2 каналы
-    chans = mx.get("ADC2.CHANNELS")
-    if chans is not None:
-        missing = EXPECTED_ADC2_INJECTED - chans
-        if missing:
-            fails.append(f"  ADC2: нет каналов {sorted(missing)} (есть {sorted(chans)})")
+    # ADC1..ADC4 каналы раздельно
+    for adc_name, exp_chans in EXPECTED_ADC_CHANNELS.items():
+        chans = mx.get(f"{adc_name}.CHANNELS")
+        if chans is None:
+            fails.append(f"  {adc_name}: MX_{adc_name}_Init не найден в adc.c")
+            continue
+        if chans != exp_chans:
+            fails.append(
+                f"  {adc_name}: ожидались каналы {sorted(exp_chans)}, "
+                f"в коде {sorted(chans)}"
+            )
         else:
-            print(f"    ADC2 каналы: {sorted(chans)} — OK")
-    else:
-        fails.append("  ADC2: каналы не найдены в коде")
+            print(f"    {adc_name} каналы: {sorted(chans)} — OK")
     # тактирование
     for key, exp in EXPECTED_CLOCK.items():
         if key == "SYSCLK":
@@ -421,7 +427,7 @@ def main():
             print(f)
         return 1
     print(f"[check] PASS — пины ({len(EXPECTED_PINS)}), "
-          f"значения TIM ({len(EXPECTED_TIM)}), ADC2, тактирование — всё совпадает")
+          f"значения TIM ({len(EXPECTED_TIM)}), ADC1..ADC4, тактирование — всё совпадает")
     return 0
 
 
