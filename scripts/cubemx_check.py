@@ -263,24 +263,44 @@ def parse_mx(gen_path: str) -> dict:
     if m2:
         result["TIM2.Prescaler"] = m2.group(1).strip()
 
-    # ADC1..ADC4: парсим каждую MX_ADC{n}_Init отдельно (ранги, триггер, SMP)
+    # ADC1..ADC4: парсим каждую MX_ADC{n}_Init отдельно (ранги, триггер, SMP).
+    # sConfig — одна структура на всю функцию: CubeMX задаёт SamplingTime не
+    # перед каждым рангом, а один раз, и следующие вызовы
+    # HAL_ADC_ConfigChannel получают уже унаследованное значение. Поэтому
+    # храним снимок Channel/Rank/SamplingTime на момент каждого вызова.
     adc_src = result.get("adc.c", "")
+    tok_re = re.compile(
+        r"sConfig\.Channel\s*=\s*ADC_CHANNEL_(\d+)\s*;"
+        r"|sConfig\.Rank\s*=\s*ADC_REGULAR_RANK_(\d+)\s*;"
+        r"|sConfig\.SamplingTime\s*=\s*([^;]+);"
+        r"|HAL_ADC_ConfigChannel\s*\("
+    )
     for adc_name in EXPECTED_ADC_RANKS:
         ma = re.search(rf"void MX_{adc_name}_Init\(void\)\s*\{{(.*?)\n\}}", adc_src, re.S)
         if ma:
             body = ma.group(1)
-            chans = [int(cm.group(1)) for cm in re.finditer(r"sConfig\.Channel\s*=\s*ADC_CHANNEL_(\d+)\s*;", body)]
-            ranks = [int(rm.group(1)) for rm in re.finditer(r"sConfig\.Rank\s*=\s*ADC_REGULAR_RANK_(\d+)\s*;", body)]
-            if len(ranks) == len(chans) and ranks:
-                ordered = [ch for _, ch in sorted(zip(ranks, chans))]
+            cur = {"channel": None, "rank": None, "smp": None}
+            snaps = []
+            for tm in tok_re.finditer(body):
+                if tm.group(1) is not None:
+                    cur["channel"] = int(tm.group(1))
+                elif tm.group(2) is not None:
+                    cur["rank"] = int(tm.group(2))
+                elif tm.group(3) is not None:
+                    cur["smp"] = tm.group(3).strip()
+                else:
+                    if cur["channel"] is not None and cur["rank"] is not None:
+                        snaps.append(dict(cur))
+            if snaps:
+                snaps.sort(key=lambda s: s["rank"])
+                result[f"{adc_name}.RANKS"] = [s["channel"] for s in snaps]
+                result[f"{adc_name}.SamplingTime"] = [s["smp"] for s in snaps]
             else:
-                ordered = chans
-            result[f"{adc_name}.RANKS"] = ordered
+                result[f"{adc_name}.RANKS"] = []
+                result[f"{adc_name}.SamplingTime"] = []
             et = re.search(r"ExternalTrigConv\s*=\s*([^;]+);", body)
             if et:
                 result[f"{adc_name}.ExternalTrigConv"] = et.group(1).strip()
-            smps = [sm.group(1).strip() for sm in re.finditer(r"sConfig\.SamplingTime\s*=\s*([^;]+);", body)]
-            result[f"{adc_name}.SamplingTime"] = smps
 
     # Тактирование: SystemClock_Config в main.c (CubeMX-шаблон).
     # CMSIS-only проект: CubeMX НЕ генерирует main.c (в gen/Src его нет) —
