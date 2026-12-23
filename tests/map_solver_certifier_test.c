@@ -40,8 +40,8 @@ static MapMeasurementAccumulator accumulator_make(void)
         s.capture.capture_id = 1u; s.capture.fault_reason = MAP_CAPTURE_OK;
         s.capture.frame.status = ADC_FRAME_WINDOW_INVALID;
         s.capture.frame.sequence = i + 1u; s.capture.frame.tim1_sector = 1u;
-        s.capture.frame.sample_window = 0u; s.capture.frame.idc1_ma = x0;
-        s.capture.frame.idc2_ma = x1; s.capture.pwm.tim1_arr = 1000u;
+        s.capture.frame.sample_window = 0u; s.capture.frame.ia_ma = x0;
+        s.capture.frame.ib_ma = x1; s.capture.pwm.tim1_arr = 1000u;
         s.capture.pwm.pwm_frequency_hz = 5000u;
         s.capture.pwm.trigger_revision = 0x4F455731u;
         s.capture.pwm.deadtime_ticks = 0x0Fu;
@@ -100,8 +100,8 @@ static void test_low_current_regression(void)
     for (i = 0u; i < a.sample_count; ++i) {
         int32_t x0 = 200 + (int32_t)i * 100;
         int32_t x1 = 800 - (int32_t)i * 100;
-        a.samples[i].capture.frame.idc1_ma = x0;
-        a.samples[i].capture.frame.idc2_ma = x1;
+        a.samples[i].capture.frame.ia_ma = x0;
+        a.samples[i].capture.frame.ib_ma = x1;
         a.samples[i].reference.phase_u_ma = 2 * x0 + x1;
         a.samples[i].reference.phase_v_ma = -x0 + 3 * x1;
         a.samples[i].reference.phase_w_ma =
@@ -123,8 +123,8 @@ static void test_high_current_wide_arithmetic(void)
     for (i = 0u; i < a.sample_count; ++i) {
         int32_t x0 = 15000;
         int32_t x1 = (i < 4u) ? 15000 : -15000;
-        a.samples[i].capture.frame.idc1_ma = x0;
-        a.samples[i].capture.frame.idc2_ma = x1;
+        a.samples[i].capture.frame.ia_ma = x0;
+        a.samples[i].capture.frame.ib_ma = x1;
         a.samples[i].reference.phase_u_ma = 2 * x0 + x1;
         a.samples[i].reference.phase_v_ma = -x0 + 3 * x1;
         a.samples[i].reference.phase_w_ma =
@@ -146,8 +146,8 @@ static void test_near_singular_boundary(void)
     for (i = 0u; i < a.sample_count; ++i) {
         int32_t x0 = 5000 + (int32_t)i * 100;
         int32_t x1 = x0 + (int32_t)(i & 1u);
-        a.samples[i].capture.frame.idc1_ma = x0;
-        a.samples[i].capture.frame.idc2_ma = x1;
+        a.samples[i].capture.frame.ia_ma = x0;
+        a.samples[i].capture.frame.ib_ma = x1;
         a.samples[i].reference.phase_u_ma = 2 * x0 + x1;
         a.samples[i].reference.phase_v_ma = -x0 + 3 * x1;
         a.samples[i].reference.phase_w_ma =
@@ -169,7 +169,7 @@ static void test_singular(void)
     q.kcl_rms_limit_ma = 100; q.max_condition_ratio = 10u;
     q.min_abs_determinant = 1; q.min_abs_diagonal = 100;
     for (i = 0u; i < a.sample_count; ++i) {
-        a.samples[i].capture.frame.idc2_ma = a.samples[i].capture.frame.idc1_ma;
+        a.samples[i].capture.frame.ib_ma = a.samples[i].capture.frame.ia_ma;
     }
     assert(MapMeasurement_SolveM(&a, &q, &out, &r) == MAP_SOLVER_SINGULAR ||
            MapMeasurement_SolveM(&a, &q, &out, &r) == MAP_SOLVER_CONDITION_BAD);
@@ -187,8 +187,8 @@ static void test_bench_scale_low_current(void)
     for (i = 0u; i < a.sample_count; ++i) {
         int32_t x0 = (int32_t)(180 + i * 55);   /* 180..565 mA */
         int32_t x1 = (int32_t)(280 - i * 33);   /* 280..55 mA  */
-        a.samples[i].capture.frame.idc1_ma = x0;
-        a.samples[i].capture.frame.idc2_ma = x1;
+        a.samples[i].capture.frame.ia_ma = x0;
+        a.samples[i].capture.frame.ib_ma = x1;
         a.samples[i].reference.phase_u_ma = 2 * x0 + x1;
         a.samples[i].reference.phase_v_ma = -x0 + 3 * x1;
         a.samples[i].reference.phase_w_ma =
@@ -214,24 +214,24 @@ static void test_scale_invariance(void)
         base[i] = (int32_t)(300 + i * 40);
     }
     for (i = 0u; i < a.sample_count; ++i) {
-        a.samples[i].capture.frame.idc1_ma = base[i];
-        a.samples[i].capture.frame.idc2_ma = (int32_t)(base[i] / 2 + (i & 1) * 50);
-        a.samples[i].reference.phase_u_ma = 2 * a.samples[i].capture.frame.idc1_ma +
-                                            a.samples[i].capture.frame.idc2_ma;
-        a.samples[i].reference.phase_v_ma = -a.samples[i].capture.frame.idc1_ma +
-                                            3 * a.samples[i].capture.frame.idc2_ma;
+        a.samples[i].capture.frame.ia_ma = base[i];
+        a.samples[i].capture.frame.ib_ma = (int32_t)(base[i] / 2 + (i & 1) * 50);
+        a.samples[i].reference.phase_u_ma = 2 * a.samples[i].capture.frame.ia_ma +
+                                            a.samples[i].capture.frame.ib_ma;
+        a.samples[i].reference.phase_v_ma = -a.samples[i].capture.frame.ia_ma +
+                                            3 * a.samples[i].capture.frame.ib_ma;
         a.samples[i].reference.phase_w_ma =
             -(a.samples[i].reference.phase_u_ma + a.samples[i].reference.phase_v_ma);
     }
     q.min_abs_determinant = 10000;
     assert(MapMeasurement_SolveM(&a, &q, &out1, &r1) == MAP_SOLVER_OK);
     for (i = 0u; i < a.sample_count; ++i) {
-        a.samples[i].capture.frame.idc1_ma = base[i] * 100;
-        a.samples[i].capture.frame.idc2_ma = (int32_t)(base[i] / 2 + (i & 1) * 50) * 100;
-        a.samples[i].reference.phase_u_ma = 2 * a.samples[i].capture.frame.idc1_ma +
-                                            a.samples[i].capture.frame.idc2_ma;
-        a.samples[i].reference.phase_v_ma = -a.samples[i].capture.frame.idc1_ma +
-                                            3 * a.samples[i].capture.frame.idc2_ma;
+        a.samples[i].capture.frame.ia_ma = base[i] * 100;
+        a.samples[i].capture.frame.ib_ma = (int32_t)(base[i] / 2 + (i & 1) * 50) * 100;
+        a.samples[i].reference.phase_u_ma = 2 * a.samples[i].capture.frame.ia_ma +
+                                            a.samples[i].capture.frame.ib_ma;
+        a.samples[i].reference.phase_v_ma = -a.samples[i].capture.frame.ia_ma +
+                                            3 * a.samples[i].capture.frame.ib_ma;
         a.samples[i].reference.phase_w_ma =
             -(a.samples[i].reference.phase_u_ma + a.samples[i].reference.phase_v_ma);
     }
@@ -250,10 +250,10 @@ static void test_rank1_low_current_singular(void)
     uint16_t i;
     for (i = 0u; i < a.sample_count; ++i) {
         int32_t x0 = (int32_t)(200 + i * 60);
-        a.samples[i].capture.frame.idc1_ma = x0;
-        a.samples[i].capture.frame.idc2_ma = x0 + (int32_t)(i & 1u);
-        a.samples[i].reference.phase_u_ma = 2 * x0 + a.samples[i].capture.frame.idc2_ma;
-        a.samples[i].reference.phase_v_ma = -x0 + 3 * a.samples[i].capture.frame.idc2_ma;
+        a.samples[i].capture.frame.ia_ma = x0;
+        a.samples[i].capture.frame.ib_ma = x0 + (int32_t)(i & 1u);
+        a.samples[i].reference.phase_u_ma = 2 * x0 + a.samples[i].capture.frame.ib_ma;
+        a.samples[i].reference.phase_v_ma = -x0 + 3 * a.samples[i].capture.frame.ib_ma;
         a.samples[i].reference.phase_w_ma =
             -(a.samples[i].reference.phase_u_ma + a.samples[i].reference.phase_v_ma);
     }

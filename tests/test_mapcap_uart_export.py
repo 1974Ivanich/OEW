@@ -17,6 +17,19 @@ VALID = (
 DRAIN = "@MC:DRAIN:records=1\r\n"
 
 
+def test_parse_record_4ch_fields():
+    line = (
+        "@MC:REC:cap=7:seq=42:raw_ia=2048:raw_ib=2050:raw_ic=2049:raw_ibus=2047:raw_vbus=739:"
+        "ia=0:ib=25:ic=13:ibus=-13:vbus=595:ccr1=2470,2500,2530:ccr8=2470,2500,2530:"
+        "arr=5000:trig=3:status=7:fault=0\r\n"
+    )
+    record = parse_record_line(line, 15)
+    assert record["raw_ia"] == 2048
+    assert record["raw_ibus"] == 2047
+    assert record["ic"] == 13
+    assert record["ibus"] == -13
+
+
 def test_parse_record_preserves_raw_and_pwm_fields():
     record = parse_record_line(VALID, 12)
     assert record["cap"] == 7

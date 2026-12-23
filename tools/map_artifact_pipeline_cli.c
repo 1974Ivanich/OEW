@@ -284,9 +284,10 @@ int main(int argc, char **argv)
             s.capture.frame.sequence = (uint32_t)seq;
             s.capture.frame.tim1_sector = (uint8_t)current_sector;
             s.capture.frame.sample_window = (uint8_t)current_window;
-            s.capture.frame.idc1_ma = idc1;
-            s.capture.frame.idc2_ma = idc2;
-            s.capture.frame.ict_ma = ict;
+            s.capture.frame.ia_ma = idc1;
+            s.capture.frame.ib_ma = idc2;
+            s.capture.frame.ic_ma = 0;
+            s.capture.frame.ibus_ma = ict;
             s.capture.frame.vbus_mv = vbus;
             /* Capture PWM identity must match the manifest (derived from the
              * dataset identity): the accumulator validates every sample. */

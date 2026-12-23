@@ -10,7 +10,7 @@
  * SD1:      PB12 TIM1_BKIN AF6 + GPIO IDR, STEVAL-1 SD open-drain, active low
  * SD2:      PD2  TIM8_BKIN AF4 + GPIO IDR, STEVAL-2 SD open-drain, active low
  * Trigger:  PB6 scope/vflog trigger, active high
- * Other:    PA0/PA1/PA6/PC4 ADC; PA2/PA3 USART2 AF7; PA15 TIM2_CH1 AF1
+ * Other:    PA0/PA1/PB13/PB14/PC4 ADC; PA2/PA3 USART2 AF7; PA15 TIM2_CH1 AF1
  *
  * The removed interposer control and feedback signals have no board-level
  * authority here. The MCU never drives either SD net: both are timer AF inputs

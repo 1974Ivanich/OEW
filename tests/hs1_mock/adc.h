@@ -20,13 +20,15 @@ typedef enum {
 } AdcFrameStatus;
 
 typedef struct {
-    uint16_t raw_idc1;
-    uint16_t raw_idc2;
-    uint16_t raw_ct;
+    uint16_t raw_ia;
+    uint16_t raw_ib;
+    uint16_t raw_ic;
+    uint16_t raw_ibus;
     uint16_t raw_vbus;
-    int32_t idc1_ma;
-    int32_t idc2_ma;
-    int32_t ict_ma;
+    int32_t ia_ma;
+    int32_t ib_ma;
+    int32_t ic_ma;
+    int32_t ibus_ma;
     int32_t vbus_mv;
     uint32_t sequence;
     uint32_t timestamp_cycles;

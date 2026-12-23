@@ -72,7 +72,7 @@ typedef struct MapCaptureRequest {
     uint32_t capture_id;
     uint16_t pulse_count;       /* exact maximum number of accepted frames */
     uint16_t timeout_periods;   /* foreground/period tick watchdog budget */
-    int32_t max_abs_shunt_ma;   /* applies independently to idc1/idc2 */
+    int32_t max_abs_shunt_ma;   /* applies independently to ia/ib/ic/ibus */
     uint32_t min_vbus_mv;
     uint32_t max_vbus_mv;
     uint8_t sector_candidate;   /* diagnostic label only; no control admission */
@@ -112,8 +112,10 @@ typedef struct MapCaptureStats {
      * All fields are zero when no terminal frame evidence exists. */
     uint16_t terminal_raw_vbus;
     int32_t terminal_vbus_mv;
-    int32_t terminal_idc1_ma;
-    int32_t terminal_idc2_ma;
+    int32_t terminal_ia_ma;
+    int32_t terminal_ib_ma;
+    int32_t terminal_ic_ma;
+    int32_t terminal_ibus_ma;
     AdcFrameStatus terminal_adc_status;
     uint8_t terminal_tim1_sector;
     uint8_t terminal_sample_window;

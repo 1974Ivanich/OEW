@@ -74,8 +74,8 @@ static AdcFrame frame(AdcFrameStatus status, int32_t i1, int32_t i2, int32_t vbu
     AdcFrame value;
     memset(&value, 0, sizeof(value));
     value.status = status;
-    value.idc1_ma = i1;
-    value.idc2_ma = i2;
+    value.ia_ma = i1;
+    value.ib_ma = i2;
         value.vbus_mv = vbus;
     value.raw_vbus = 2u;
     value.sequence = 12u;
@@ -167,7 +167,7 @@ int main(void)
     assert(info.state == MAP_CAPTURE_COMPLETE && info.accepted_frames == 2u);
     assert(pwm_stop_count == 1u && adc_stop_count == 1u && !expected_window_valid);
     assert(MapCapture_PopRecord(&record));
-    assert(record.capture_id == 42u && record.frame.idc1_ma == 100);
+    assert(record.capture_id == 42u && record.frame.ia_ma == 100);
     assert(record.pwm.tim1_ccr[0] == 101u && record.pwm.tim8_ccr[2] == 909u);
     assert(MapCapture_PopRecord(&record));
     assert(!MapCapture_PopRecord(&record));
@@ -189,7 +189,7 @@ int main(void)
     MapCapture_GetInfo(&info);
         assert(info.terminal_status == MAP_CAPTURE_LIMIT_EXCEEDED);
     assert(info.fault_detail == MAP_CAPTURE_FAULT_DETAIL_I1_LIMIT);
-    assert(info.terminal_idc1_ma == 5001 && info.terminal_vbus_mv == 24000);
+    assert(info.terminal_ia_ma == 5001 && info.terminal_vbus_mv == 24000);
     assert(last_latch == MAP_CAPTURE_LIMIT_EXCEEDED);
 
     reset_mocks();
@@ -199,7 +199,7 @@ int main(void)
     MapCapture_GetStats(&info);
     assert(info.terminal_status == MAP_CAPTURE_LIMIT_EXCEEDED);
     assert(info.fault_detail == MAP_CAPTURE_FAULT_DETAIL_I2_LIMIT);
-    assert(info.terminal_idc2_ma == -5001);
+    assert(info.terminal_ib_ma == -5001);
 
     reset_mocks();
     assert(MapCapture_Init(&hooks));

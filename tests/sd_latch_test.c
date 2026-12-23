@@ -45,8 +45,10 @@ void ADC_SetControlAdmission(bool v) { (void)v; }
 int ADC_StartConversion(void) { return 0; }
 int32_t ADC_GetVbus_mV(void) { return 24000; }
 int32_t ADC_ReadVbusRegularMv(void) { return 24000; }
-int32_t ADC_GetI1_mA(void) { return 0; }
-int32_t ADC_GetI2_mA(void) { return 0; }
+int32_t ADC_GetIa_mA(void) { return 0; }
+int32_t ADC_GetIb_mA(void) { return 0; }
+int32_t ADC_GetIc_mA(void) { return 0; }
+int32_t ADC_GetIbus_mA(void) { return 0; }
 
 static void set_sd(bool sd1, bool sd2)
 {

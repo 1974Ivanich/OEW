@@ -54,9 +54,10 @@ int ADC_CalibrateOffsets(void)
 
 bool ADC_OffsetsAreValid(void) { return test_adc_offsets_valid; }
 int32_t ADC_GetVbus_mV(void) { return 150000; }
-int32_t ADC_GetI1_mA(void) { return 0; }
-int32_t ADC_GetI2_mA(void) { return 0; }
-int32_t ADC_GetIres_mA(void) { return 0; }
+int32_t ADC_GetIa_mA(void) { return 0; }
+int32_t ADC_GetIb_mA(void) { return 0; }
+int32_t ADC_GetIc_mA(void) { return 0; }
+int32_t ADC_GetIbus_mA(void) { return 0; }
 bool ADC_FrameIsControlValid(const AdcFrame *frame)
 {
     return frame != 0 && frame->status == ADC_FRAME_VALID;

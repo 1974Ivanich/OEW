@@ -147,8 +147,8 @@ static void expect_dbg(const char *name, int rc, int expected_rc, const char *ex
 
 static uint32_t tick_ms(void) { return tick_now++; }
 static int adc_start(void) { return 0; }
-static void adc_raw(CLI_AdcRaw *v) { *v = (CLI_AdcRaw){1u, 2u, 3u, 4u}; }
-static void adc_offsets(CLI_AdcOffsets *v) { *v = (CLI_AdcOffsets){11u, 12u, 13u, 22u, 1u}; }
+static void adc_raw(CLI_AdcRaw *v) { *v = (CLI_AdcRaw){1u, 2u, 3u, 4u, 5u}; }
+static void adc_offsets(CLI_AdcOffsets *v) { *v = (CLI_AdcOffsets){11u, 12u, 13u, 14u, 22u, 1u}; }
 static int ci_window_ch;                    /* последний канал окна ci (1|2|0) */
 static unsigned ci_window_calls;
 static unsigned ci_window_fail_at;          /* 0 = не падать; иначе rc=-1 на N-м вызове с последнего сброса */
@@ -160,7 +160,8 @@ static int ci_window(uint32_t ch, CLI_CiWindow *v)
     *v = (CLI_CiWindow){256u, 100u + ci_window_calls, (uint16_t)(99u + ci_window_calls), (uint16_t)(101u + ci_window_calls), 0u, 40012};
     return 0;
 }
-static int adc_cal(void) { ++adc_cal_count; return 0; }
+static int adc_cal_rc;
+static int adc_cal(void) { ++adc_cal_count; return adc_cal_rc; }
 static void irq_off(void) { ++irq_disable_count; }
 static void irq_on(void) { ++irq_enable_count; }
 static void adc_diag(uint32_t out[14]) { unsigned i; for (i = 0u; i < 14u; ++i) out[i] = i; }
@@ -311,31 +312,41 @@ int main(void)
     int rc;
 
     reset_controls();
-    reset_output(); rc = CLI_ProcessLine("a", &o, &s); expect_uart("a", rc, 1, "@ADC:I1=1:I2=2:Ires=3:VBUS=4\r\n> ");
+    adc_cal_rc = 0;
+    reset_output(); rc = CLI_ProcessLine("a", &o, &s); expect_uart("a", rc, 1, "@ADC:IA=1:IB=2:IC=3:IBUS=4:VBUS=5\r\n> ");
     reset_output(); rc = CLI_ProcessLine("a=0", &o, &s); expect_dbg("a=0", rc, 1, "ADC stream stopped\r\n> ");
     reset_output(); rc = CLI_ProcessLine("a=50", &o, &s); expect_dbg("a=50", rc, 1, "ADC stream started: 50 ms\r\n> "); check("a=50 state", s.adc_stream_period_ms == 50u);
     reset_output(); rc = CLI_ProcessLine("a=49", &o, &s); expect_dbg("a=49", rc, 1, "err: N must be 0 or 50..1000\r\n> ");
     reset_output(); rc = CLI_ProcessLine("a=1001", &o, &s); expect_dbg("a=1001", rc, 1, "err: N must be 0 or 50..1000\r\n> ");
-    reset_output(); rc = CLI_ProcessLine("a?", &o, &s); expect_uart("a?", rc, 1, "@ADC:STATUS:offset_i1=11:stream=50\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("a?", &o, &s); expect_uart("a?", rc, 1, "@ADC:STATUS:offset_ia=11:offset_ib=12:offset_ic=13:offset_ibus=14:offset_vbus=22:vbus_valid=1:stream=50\r\n> ");
 
-    reset_output(); rc = CLI_ProcessLine("c", &o, &s); expect_uart("c", rc, 1, "@ADC:CAL:offset_i1=11:offset_i2=12:offset_ires=13\r\n> "); check("c IRQ pair", irq_disable_count == irq_enable_count && adc_cal_count == 1);
+    reset_output(); rc = CLI_ProcessLine("c", &o, &s); expect_uart("c", rc, 1, "@ADC:CAL:offset_ia=11:offset_ib=12:offset_ic=13:offset_ibus=14\r\n> "); check("c IRQ pair", irq_disable_count == irq_enable_count && adc_cal_count == 1);
+    adc_cal_rc = -2; reset_output(); rc = CLI_ProcessLine("c", &o, &s); expect_uart("c fail -2", rc, 1, "@ADC:CAL:FAIL:rc=-2 (0=OK -1=busy/not converged -2=zero window -3=noise span)\r\n> ");
+    adc_cal_rc = -3; reset_output(); rc = CLI_ProcessLine("c", &o, &s); expect_uart("c fail -3", rc, 1, "@ADC:CAL:FAIL:rc=-3 (0=OK -1=busy/not converged -2=zero window -3=noise span)\r\n> ");
+    adc_cal_rc = 0;
     reset_output(); rc = CLI_ProcessLine("cv", &o, &s); expect_uart("cv", rc, 1, "@ADC:CV:OK:offset_vbus=22 (raw at 0 V)\r\n> ");
     pwm_enabled_flag = 1u; reset_output(); rc = CLI_ProcessLine("c", &o, &s); expect_uart("c PWM guard", rc, 1, "err: PWM running — stop FOC/Vf first\r\n> "); pwm_enabled_flag = 0u;
-    /* --- ci: окно сбора данных шунтов (TZ_CURRENT_SHUNT_CALIBRATION.md) --- */
+    /* --- ci: окно сбора данных шунтов (4 канала Ia/Ib/Ic/Ibus) --- */
     reset_controls(); ci_window_calls = 0; ci_window_fail_at = 0;
     reset_output(); rc = CLI_ProcessLine("ci 0", &o, &s);
-    expect_uart("ci 0 zero pair", rc, 1,
-        "@CI:ZERO:samples=256:raw_i1_avg=101:raw_i2_avg=102:raw_i1_min=100:raw_i1_max=102:raw_i2_min=101:raw_i2_max=103:dt_ms=0:vbus_mv=40012\r\n> ");
-    check("ci 0 IRQ pair", irq_disable_count == irq_enable_count && ci_window_ch == 2);
+    expect_uart("ci 0 zero 4ch", rc, 1,
+        "@CI:ZERO:samples=256:raw_ia_avg=101:raw_ib_avg=102:raw_ic_avg=103:raw_ibus_avg=104:raw_ia_min=100:raw_ia_max=102:raw_ib_min=101:raw_ib_max=103:raw_ic_min=102:raw_ic_max=104:raw_ibus_min=103:raw_ibus_max=105:dt_ms=0:vbus_mv=40012\r\n> ");
+    check("ci 0 IRQ pair", irq_disable_count == irq_enable_count && ci_window_ch == 4);
     reset_output(); rc = CLI_ProcessLine("ci 1", &o, &s);
     expect_uart("ci 1 point", rc, 1,
-        "@CI:PT1:samples=256:raw_i1_avg=103:raw_i1_min=102:raw_i1_max=104:dt_ms=0:vbus_mv=40012\r\n> ");
+        "@CI:PT1:samples=256:raw_ia_avg=105:raw_ia_min=104:raw_ia_max=106:dt_ms=0:vbus_mv=40012\r\n> ");
     check("ci 1 IRQ pair", irq_disable_count == irq_enable_count);
     reset_output(); rc = CLI_ProcessLine("ci 2", &o, &s);
     expect_uart("ci 2 point", rc, 1,
-        "@CI:PT2:samples=256:raw_i2_avg=104:raw_i2_min=103:raw_i2_max=105:dt_ms=0:vbus_mv=40012\r\n> ");
+        "@CI:PT2:samples=256:raw_ib_avg=106:raw_ib_min=105:raw_ib_max=107:dt_ms=0:vbus_mv=40012\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("ci 3", &o, &s);
+    expect_uart("ci 3 point", rc, 1,
+        "@CI:PT3:samples=256:raw_ic_avg=107:raw_ic_min=106:raw_ic_max=108:dt_ms=0:vbus_mv=40012\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("ci 4", &o, &s);
+    expect_uart("ci 4 point", rc, 1,
+        "@CI:PT4:samples=256:raw_ibus_avg=108:raw_ibus_min=107:raw_ibus_max=109:dt_ms=0:vbus_mv=40012\r\n> ");
     reset_output(); rc = CLI_ProcessLine("ci ?", &o, &s);
-    expect_uart("ci ? offsets", rc, 1, "@CI:OFF:offset_i1=11:offset_i2=12\r\n> ");
+    expect_uart("ci ? offsets", rc, 1, "@CI:OFF:offset_ia=11:offset_ib=12:offset_ic=13:offset_ibus=14\r\n> ");
     pwm_enabled_flag = 1u; reset_output(); rc = CLI_ProcessLine("ci 1", &o, &s);
     expect_uart("ci PWM guard", rc, 1, "err: PWM running - zero/PWM-off only\r\n> "); pwm_enabled_flag = 0u;
     ci_window_calls = 0; ci_window_fail_at = 1u; reset_output(); rc = CLI_ProcessLine("ci 2", &o, &s);
@@ -348,7 +359,7 @@ int main(void)
     reset_align_mocks(); reset_controls(); foc_start_rc = 0; reset_output();
     rc = CLI_ProcessLine("al", &o, &s);
     expect_uart("al ok report-only", rc, 1,
-        "@AL:OK:code=0:u=470:uu=470:v=515:vv=515:w=515:ww=515:i1_ma=1:i2_ma=2:align=0 (1=v1_rev 2=v2_rev 3=both; report-only)\r\n> ");
+        "@AL:OK:code=0:u=470:uu=470:v=515:vv=515:w=515:ww=515:ia_ma=1:ib_ma=2:align=0 (1=v1_rev 2=v2_rev 3=both; report-only)\r\n> ");
     check("al start arr", align_start_calls == 1 && align_last_arr == 999u);
     check("al differential vector", align_last_tim1[0] == 470u && align_last_tim1[1] == 515u &&
           align_last_tim1[2] == 515u && align_last_tim8[0] == 470u &&

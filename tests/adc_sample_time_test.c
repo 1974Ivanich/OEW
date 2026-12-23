@@ -28,25 +28,31 @@ int main(void)
 {
     memset(&host_adc1, 0, sizeof(host_adc1));
     memset(&host_adc2, 0, sizeof(host_adc2));
+    memset(&host_adc3, 0, sizeof(host_adc3));
+    memset(&host_adc4, 0, sizeof(host_adc4));
     memset(&host_adc12_common, 0, sizeof(host_adc12_common));
+    memset(&host_adc345_common, 0, sizeof(host_adc345_common));
     memset(&host_rcc, 0, sizeof(host_rcc));
     memset(&host_dwt, 0, sizeof(host_dwt));
 
     assert(ADC_Init() == 0);
 
-    /* ADC1: only shunt1 (channel 1) must have SMP=111. */
-    assert((host_adc1.SMPR1 & smp_mask(CH_SHUNT1)) == smp_mask(CH_SHUNT1));
-
-    /* ADC2: shunt2 (ch2), CT (ch3), Vbus (ch5) must all have SMP=111. */
-    assert((host_adc2.SMPR1 & smp_mask(CH_SHUNT2)) == smp_mask(CH_SHUNT2));
-    assert((host_adc2.SMPR1 & smp_mask(CH_CT))     == smp_mask(CH_CT));
-    assert((host_adc2.SMPR1 & smp_mask(CH_VBUS))   == smp_mask(CH_VBUS));
+    /* ADC1: Ia (IN1), ADC2: Ib (IN2) + VBUS (IN5), ADC3: Ic (IN5), ADC4: Ibus (IN4). */
+    assert((host_adc1.SMPR1 & smp_mask(ADC_CH_IA))   == smp_mask(ADC_CH_IA));
+    assert((host_adc2.SMPR1 & smp_mask(ADC_CH_IB))   == smp_mask(ADC_CH_IB));
+    assert((host_adc2.SMPR1 & smp_mask(ADC_CH_VBUS)) == smp_mask(ADC_CH_VBUS));
+    assert((host_adc3.SMPR1 & smp_mask(ADC_CH_IC))   == smp_mask(ADC_CH_IC));
+    assert((host_adc4.SMPR1 & smp_mask(ADC_CH_IBUS)) == smp_mask(ADC_CH_IBUS));
 
     /* Channels not in use must remain at 0 (1.5 cycles). */
     assert((host_adc1.SMPR1 & smp_mask(0u)) == 0u);
     assert((host_adc2.SMPR1 & smp_mask(0u)) == 0u);
+    assert((host_adc3.SMPR1 & smp_mask(0u)) == 0u);
+    assert((host_adc4.SMPR1 & smp_mask(0u)) == 0u);
     assert((host_adc1.SMPR2) == 0u);
     assert((host_adc2.SMPR2) == 0u);
+    assert((host_adc3.SMPR2) == 0u);
+    assert((host_adc4.SMPR2) == 0u);
 
     puts("adc_sample_time_test: PASS");
     return 0;

@@ -160,8 +160,7 @@ static uint32_t cap_current_calibration_signature(void)
      * the raw offset codes here made the live signature unreproducible and
      * rejected every upload after a recalibration (FAIL:COMMISSION).
      * The OffsetsAreValid flag still fails closed when no calibration ran. */
-    crc = cap_crc32_update(crc, ADC_DC_SHUNT_UV_PER_A);
-    crc = cap_crc32_update(crc, ADC_CT_UV_PER_A);
+    crc = cap_crc32_update(crc, ADC_PHASE_UV_PER_A);
     crc = cap_crc32_update(crc, ADC_VBUS_DIVIDER);
     crc = cap_crc32_update(crc, ADC_OFFSET_SAMPLES);
     crc = cap_crc32_update(crc, ADC_OffsetsAreValid() ? 1u : 0u);

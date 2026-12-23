@@ -10,24 +10,34 @@
 #ifndef ADC_MAX_CODE
 #define ADC_MAX_CODE                4095L
 #endif
-#ifndef ADC_DC_SHUNT_UV_PER_A
-#define ADC_DC_SHUNT_UV_PER_A       63000L
-#endif
-/* Раздельные константы каналов: на PA0 делитель перед АЦП ослабляет сигнал
- * в 0.64 раза сильнее, чем на PA1 (замер 02.11: 72 мВ против 112 мВ на
- * одинаковом токе при равных 204 мВ на выходах усилителей). */
-#ifndef ADC_DC_SHUNT1_UV_PER_A
-#define ADC_DC_SHUNT1_UV_PER_A      (ADC_DC_SHUNT_UV_PER_A * 64L / 100L)
-#endif
-#ifndef ADC_DC_SHUNT2_UV_PER_A
-#define ADC_DC_SHUNT2_UV_PER_A      ADC_DC_SHUNT_UV_PER_A
-#endif
-#ifndef ADC_CT_UV_PER_A
-#define ADC_CT_UV_PER_A             100000L
+/* Unified scale for all four INA240A1 channels (Ia, Ib, Ic, Ibus):
+ * Gain = 20 V/V, R_shunt = 3 mOhm -> 60 mV/A = 60000 uV/A (13.43 mA/LSB).
+ * Source: docs/ina240a1_phase_current_3v3_3mohm.svg, TZ_CURRENT_CHANNELS_4_ADC.md. */
+#ifndef ADC_PHASE_UV_PER_A
+#define ADC_PHASE_UV_PER_A          60000L
 #endif
 #ifndef ADC_VBUS_DIVIDER
 #define ADC_VBUS_DIVIDER            125L
 #endif
+/* Channel numbers matching OEW_Motor.ioc and pinout.md §3. */
+#define ADC_CH_IA                   1u /* PA0  / ADC1_IN1 */
+#define ADC_CH_IB                   2u /* PA1  / ADC2_IN2 */
+#define ADC_CH_IC                   5u /* PB13 / ADC3_IN5 */
+#define ADC_CH_IBUS                 4u /* PB14 / ADC4_IN4 */
+#define ADC_CH_VBUS                 5u /* PC4  / ADC2_IN5 */
+
+/* Bipolar zero-calibration acceptance gates (TZ_CURRENT_CHANNELS_4_ADC.md §11):
+ * mid-scale 2048 +/- 98 counts (~ +/-79.0 mV), peak-to-peak span <= 10 counts. */
+#ifndef ADC_BIPOLAR_ZERO_MIN_RAW
+#define ADC_BIPOLAR_ZERO_MIN_RAW    1950U
+#endif
+#ifndef ADC_BIPOLAR_ZERO_MAX_RAW
+#define ADC_BIPOLAR_ZERO_MAX_RAW    2146U
+#endif
+#ifndef ADC_BIPOLAR_SPAN_MAX_RAW
+#define ADC_BIPOLAR_SPAN_MAX_RAW    10U
+#endif
+
 /* Предел raw для калибровки смещения VBUS: вход должен быть на нуле.
  * 40 отсч ~ 4 В. Выше - калибровка отклоняется (rc=-2), прежнее значение
  * не изменяется. */
@@ -57,13 +67,15 @@ typedef enum {
 } AdcFrameStatus;
 
 typedef struct {
-    uint16_t raw_idc1;
-    uint16_t raw_idc2;
-    uint16_t raw_ct;
+    uint16_t raw_ia;
+    uint16_t raw_ib;
+    uint16_t raw_ic;
+    uint16_t raw_ibus;
     uint16_t raw_vbus;
-    int32_t idc1_ma;
-    int32_t idc2_ma;
-    int32_t ict_ma;
+    int32_t ia_ma;
+    int32_t ib_ma;
+    int32_t ic_ma;
+    int32_t ibus_ma;
     int32_t vbus_mv;
     uint32_t sequence;
     uint32_t timestamp_cycles;
@@ -88,7 +100,11 @@ int ADC_InjectedInit(void);
 int ADC_InjectedStart(void);
 void ADC_InjectedStop(void);
 bool ADC_InjectedIsArmed(void);
+/* ISR entry points: ADC_InjectedIrq for ADC1_2_IRQHandler;
+ * ADC_Pair34Irq for ADC3_IRQHandler and ADC4_IRQHandler.
+ * Both return true only when a complete frame (or error frame) is published. */
 bool ADC_InjectedIrq(void);
+bool ADC_Pair34Irq(void);
 bool ADC_GetLatestFrame(AdcFrame *out);
 bool ADC_FrameIsControlValid(const AdcFrame *frame);
 void ADC_GetStats(AdcStats *out);
@@ -113,7 +129,7 @@ uint16_t ADC_GetOffsetVbus(void);
  * со знаковым промежуточным и насыщением снизу в 0. */
 int32_t  ADC_VbusMvFromRaw(uint16_t raw, uint16_t offset);
 
-/* Окно сбора калибровочных данных шунта (команда ci, TZ_CURRENT_SHUNT_CALIBRATION.md):
+/* Окно сбора калибровочных данных токового канала (команда ci 1..4 = Ia/Ib/Ic/Ibus):
  * только агрегация сэмплов, коэффициенты считаются offline. rc: 0 = OK,
  * -1 = ADC занят/не тот канал. */
 #define ADC_CI_WINDOW_SAMPLES       256U
@@ -125,12 +141,9 @@ typedef struct {
     uint32_t dt_ms;      /* длительность окна по sys_tick_ms */
     int32_t  vbus_mv;
 } ADC_CiWindow;
-int      ADC_CiCollectWindow(uint32_t adc_channel, ADC_CiWindow *out);
+int      ADC_CiCollectWindow(uint32_t channel_idx, ADC_CiWindow *out);
 
-/* Canonical signatures used by OewMapIdentity. The configuration signature
- * covers the active ADC clock/mode, resolution, sample-time registers and
- * injected channel sequence. The calibration signature covers engineering
- * scale constants and the currently qualified offset calibration. */
+/* Canonical signatures used by OewMapIdentity. */
 uint32_t ADC_GetConfigSignature(void);
 uint32_t ADC_GetCurrentCalibrationSignature(void);
 
@@ -140,16 +153,19 @@ int ADC_ServiceReadVbus(void);
 int32_t ADC_ReadVbusRegularMv(void);
 
 void     ADC_ReadInjected(void);
-uint16_t ADC_GetRawI1(void);
-uint16_t ADC_GetRawI2(void);
-uint16_t ADC_GetRawIres(void);
+uint16_t ADC_GetRawIa(void);
+uint16_t ADC_GetRawIb(void);
+uint16_t ADC_GetRawIc(void);
+uint16_t ADC_GetRawIbus(void);
 uint16_t ADC_GetRawVbus(void);
-uint16_t ADC_GetOffsetI1(void);
-uint16_t ADC_GetOffsetI2(void);
-uint16_t ADC_GetOffsetIres(void);
-int32_t  ADC_GetI1_mA(void);
-int32_t  ADC_GetI2_mA(void);
-int32_t  ADC_GetIres_mA(void);
+uint16_t ADC_GetOffsetIa(void);
+uint16_t ADC_GetOffsetIb(void);
+uint16_t ADC_GetOffsetIc(void);
+uint16_t ADC_GetOffsetIbus(void);
+int32_t  ADC_GetIa_mA(void);
+int32_t  ADC_GetIb_mA(void);
+int32_t  ADC_GetIc_mA(void);
+int32_t  ADC_GetIbus_mA(void);
 int32_t  ADC_GetVbus_mV(void);
 uint32_t ADC_GetOvrCount(void);
 uint32_t ADC_GetJeosCount(void);

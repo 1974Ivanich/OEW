@@ -30,7 +30,9 @@ DRAIN_RE = re.compile(r"@MC:DRAIN:records=(\d+)")
 FIELD_RE = re.compile(r"(?P<key>[A-Za-z0-9_]+)=(?P<value>[^:]*)")
 INT_KEYS = {
     "cap", "seq", "raw_i1", "raw_i2", "raw_ct", "raw_vbus",
-    "i1", "i2", "vbus", "arr", "trig", "status", "fault",
+    "raw_ia", "raw_ib", "raw_ic", "raw_ibus",
+    "i1", "i2", "ia", "ib", "ic", "ibus",
+    "vbus", "arr", "trig", "status", "fault",
 }
 CCR_KEYS = {"ccr1", "ccr8"}
 
@@ -61,11 +63,13 @@ def parse_record_line(line: str, line_no: int = 0) -> dict:
         else:
             fields[key] = value
 
-    required = {
-        "cap", "seq", "raw_i1", "raw_i2", "raw_ct", "raw_vbus",
-        "i1", "i2", "vbus", "ccr1", "ccr8", "arr", "trig",
+    common = {
+        "cap", "seq", "raw_vbus", "vbus", "ccr1", "ccr8", "arr", "trig",
         "status", "fault",
     }
+    four_ch = {"raw_ia", "raw_ib", "raw_ic", "raw_ibus", "ia", "ib", "ic", "ibus"}
+    legacy = {"raw_i1", "raw_i2", "raw_ct", "i1", "i2"}
+    required = common | (four_ch if ("raw_ia" in fields or "ia" in fields) else legacy)
     missing = sorted(required - fields.keys())
     if missing:
         raise ValueError(f"line {line_no}: missing fields: {', '.join(missing)}")

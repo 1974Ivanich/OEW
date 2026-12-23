@@ -14,8 +14,8 @@ typedef struct {
     int32_t iv_ma;
     int32_t iw_ma;
 
-    /* CT is diagnostic only unless separately qualified. */
-    int32_t ict_ma; /* independent diagnostic value; not a phase current */
+    /* Bus current carried alongside reconstructed phases for diagnostics. */
+    int32_t ibus_ma;
 
     uint8_t sector;
     uint8_t sample_window;
@@ -24,11 +24,11 @@ typedef struct {
 /*
  * Each row describes a single experimentally proven PWM sector/window.
  *
- * The two DC-link shunts provide x = [idc1, idc2]^T. Matrix M maps them
- * directly to two independent phase currents y = [phase_a, phase_b]^T:
+ * Matrix M maps the two primary channel inputs [ia_ma, ib_ma]^T to
+ * y = [phase_a, phase_b]^T:
  *
- *   phase_a = (m00 * idc1 + m01 * idc2) / CURRENT_RECON_COEFF_SCALE
- *   phase_b = (m10 * idc1 + m11 * idc2) / CURRENT_RECON_COEFF_SCALE
+ *   phase_a = (m00 * ia + m01 * ib) / CURRENT_RECON_COEFF_SCALE
+ *   phase_b = (m10 * ia + m11 * ib) / CURRENT_RECON_COEFF_SCALE
  *   phase_c = -phase_a - phase_b
  *
  * phase_a/phase_b are phase IDs 0=U, 1=V, 2=W. The coefficients include the

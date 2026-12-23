@@ -345,14 +345,14 @@ int main(void)
         f.vbus_mv = 24000;
 
         /* Валидный кадр с ненулевым током → dq должен стать ненулевым. */
-        f.idc1_ma = 1000; f.idc2_ma = 0; f.ict_ma = 0;
+        f.ia_ma = 1000; f.ib_ma = 0; f.ic_ma = 0; f.ibus_ma = 0;
         FOC_RunFrame(&f);
         assert(FOC_GetIdMeasured_mA() != 0);
 
         /* Кадр без выборки (нулевые токи, валидный статус) — фикс удерживает
          * последний валидный вектор, а не обнуляет dq. */
         f.sequence = 2u;
-        f.idc1_ma = 0; f.idc2_ma = 0; f.ict_ma = 0;
+        f.ia_ma = 0; f.ib_ma = 0; f.ic_ma = 0; f.ibus_ma = 0;
         FOC_RunFrame(&f);
         assert(FOC_GetIdMeasured_mA() != 0);
     }

@@ -21,9 +21,10 @@ volatile uint8_t g_clock_fail = 0;   /* main.c PLL-гвард — стаб дл�
 /* ADC */
 int ADC_CalibrateOffsets(void) { return 0; }
 bool ADC_FrameIsControlValid(const AdcFrame *frame) { (void)frame; return true; }
-int32_t ADC_GetI1_mA(void) { return 0; }
-int32_t ADC_GetI2_mA(void) { return 0; }
-int32_t ADC_GetIres_mA(void) { return 0; }
+int32_t ADC_GetIa_mA(void) { return 0; }
+int32_t ADC_GetIb_mA(void) { return 0; }
+int32_t ADC_GetIc_mA(void) { return 0; }
+int32_t ADC_GetIbus_mA(void) { return 0; }
 int32_t ADC_GetVbus_mV(void) { return 0; }
 int ADC_InjectedStart(void) { return 0; }
 void ADC_InjectedStop(void) { }
