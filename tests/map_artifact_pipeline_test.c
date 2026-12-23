@@ -123,9 +123,10 @@ static void row_samples_make(uint8_t sector, uint8_t window,
         s->capture.frame.sequence = (uint32_t)i + 1u;
         s->capture.frame.tim1_sector = sector;
         s->capture.frame.sample_window = window;
-        s->capture.frame.idc1_ma = x0;
-        s->capture.frame.idc2_ma = x1;
-        s->capture.frame.ict_ma = 0;
+        s->capture.frame.ia_ma = x0;
+        s->capture.frame.ib_ma = x1;
+        s->capture.frame.ic_ma = 0;
+        s->capture.frame.ibus_ma = 0;
         s->capture.frame.vbus_mv = 12000;
         s->capture.pwm.tim1_arr = manifest->timer_arr;
         s->capture.pwm.pwm_frequency_hz = manifest->pwm_frequency_hz;

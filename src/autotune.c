@@ -61,23 +61,34 @@ static int8_t AT_SafetyCheck(void);   /* определена ниже — дл�
  * Гарантирует восстановление состояния при любом выходе (goto cleanup). */
 typedef struct {
     uint8_t irq_was_enabled;   /* прежнее состояние ADC1_2_IRQn ДО теста */
+    uint8_t irq3_was_enabled;  /* прежнее состояние ADC3_IRQn ДО теста */
+    uint8_t irq4_was_enabled;  /* прежнее состояние ADC4_IRQn ДО теста */
 } AT_TestSession;
 
-static void AT_TestBegin(AT_TestSession *s) {
+static int8_t AT_TestBegin(AT_TestSession *s) {
+    int cal_rc;
     g_autotune_busy = 1;
-    /* Сохраняем прежнее состояние IRQ (ревью Gemini п.6): если оно было
-     * выключено ДО теста внешним кодом — AT_TestEnd не должен включать. */
     s->irq_was_enabled = NVIC_GetEnableIRQ(ADC1_2_IRQn) ? 1U : 0U;
+    s->irq3_was_enabled = NVIC_GetEnableIRQ(ADC3_IRQn) ? 1U : 0U;
+    s->irq4_was_enabled = NVIC_GetEnableIRQ(ADC4_IRQn) ? 1U : 0U;
     if (s->irq_was_enabled) NVIC_DisableIRQ(ADC1_2_IRQn);
-    /* Ревью (совместимость adc↔autotune): явный сброс injected-группы
-     * (JADSTART=0) ДО калибровки — иначе adc2_read() в ADC_CalibrateOffsets
-     * вернул бы sentinel (adc.c: при JADSTART regular запрещён), и offset
-     * тихо остались бы старыми. Идемпотентно: при JADSTART=0 — только
-     * очистка флагов. */
+    if (s->irq3_was_enabled) NVIC_DisableIRQ(ADC3_IRQn);
+    if (s->irq4_was_enabled) NVIC_DisableIRQ(ADC4_IRQn);
     ADC_InjectedStop();
     PWM_Disable();
-    ADC_CalibrateOffsets();
+    cal_rc = ADC_CalibrateOffsets();
+    if (cal_rc != 0) {
+        PWM_Disable();
+        ADC_InjectedStop();
+        g_autotune_busy = 0;
+        if (s->irq_was_enabled) NVIC_EnableIRQ(ADC1_2_IRQn);
+        if (s->irq3_was_enabled) NVIC_EnableIRQ(ADC3_IRQn);
+        if (s->irq4_was_enabled) NVIC_EnableIRQ(ADC4_IRQn);
+        UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+        return (int8_t)cal_rc;
+    }
     dwt_init();
+    return 0;
 }
 
 static void AT_TestEnd(AT_TestSession *s) {
@@ -87,6 +98,8 @@ static void AT_TestEnd(AT_TestSession *s) {
     both_disable();
     /* Восстановить ТОЧНО прежнее состояние, а не безусловно включить. */
     if (s->irq_was_enabled) NVIC_EnableIRQ(ADC1_2_IRQn);
+    if (s->irq3_was_enabled) NVIC_EnableIRQ(ADC3_IRQn);
+    if (s->irq4_was_enabled) NVIC_EnableIRQ(ADC4_IRQn);
 }
 
 #define at_abs32 AT_MathAbs32
@@ -237,10 +250,10 @@ static int at_injected_sync(uint8_t n_periods) {
 
 static uint16_t AT_GetRawChannel(AtCurrentChannel ch) {
     switch (ch) {
-        case AT_CH_I1: return ADC_GetRawI1();
-        case AT_CH_I2: return ADC_GetRawI2();
-        case AT_CH_IN: return ADC_GetRawIres();
-        default:       return ADC_GetRawIres();
+        case AT_CH_I1: return ADC_GetRawIa();
+        case AT_CH_I2: return ADC_GetRawIb();
+        case AT_CH_IN: return ADC_GetRawIc();
+        default:       return ADC_GetRawIc();
     }
 }
 
@@ -341,13 +354,23 @@ int8_t Autotune_DetectChannel(void) {
      * гарантирует, что injected не запущен, но это доп. страховка. */
     ADC_InjectedStop();
     __DSB();
-    ADC_CalibrateOffsets();
+    {
+        int cal_rc = ADC_CalibrateOffsets();
+        if (cal_rc != 0) {
+            PWM_Disable();
+            ADC_InjectedStop();
+            g_autotune_busy = 0;
+            NVIC_EnableIRQ(ADC1_2_IRQn);
+            UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+            return (int8_t)cal_rc;
+        }
+    }
     dwt_init();
 
-    if (ADC_GetOffsetI1() < 1800 || ADC_GetOffsetI1() > 2300 ||
-        ADC_GetOffsetI2() < 1800 || ADC_GetOffsetI2() > 2300) {
-        UART_SendTelemetry("@DBG:CH:WARN:OFFSET_OUT_OF_RANGE:i1=%u:i2=%u:ires=%u\r\n",
-            ADC_GetOffsetI1(), ADC_GetOffsetI2(), ADC_GetOffsetIres());
+    if (ADC_GetOffsetIa() < 1800 || ADC_GetOffsetIa() > 2300 ||
+        ADC_GetOffsetIb() < 1800 || ADC_GetOffsetIb() > 2300) {
+        UART_SendTelemetry("@DBG:CH:WARN:OFFSET_OUT_OF_RANGE:ia=%u:ib=%u:ic=%u:ibus=%u\r\n",
+            ADC_GetOffsetIa(), ADC_GetOffsetIb(), ADC_GetOffsetIc(), ADC_GetOffsetIbus());
     }
 
     PWM_SetDuty1(0, 0, 0);
@@ -370,12 +393,12 @@ int8_t Autotune_DetectChannel(void) {
     UART_SendTelemetry("@DBG:CH:PRE_TEST:FAULT=%d\r\n", PROTECT_IsFault());
 
     ADC_StartConversion();
-    int32_t i1_zero = ADC_GetI1_mA();
-    int32_t i2_zero = ADC_GetI2_mA();
-    int32_t in_zero = ADC_GetIres_mA();
-    UART_SendTelemetry("@DBG:CH:ZERO:raw_i1=%u:raw_i2=%u:raw_ires=%u:raw_vbus=%u\r\n",
-                       ADC_GetRawI1(), ADC_GetRawI2(), ADC_GetRawIres(), ADC_GetRawVbus());
-    UART_SendTelemetry("@DBG:CH:ZERO:mA:i1=%ld:i2=%ld:ires=%ld:vbus=%ldmV\r\n",
+    int32_t i1_zero = ADC_GetIa_mA();
+    int32_t i2_zero = ADC_GetIb_mA();
+    int32_t in_zero = ADC_GetIc_mA();
+    UART_SendTelemetry("@DBG:CH:ZERO:raw_ia=%u:raw_ib=%u:raw_ic=%u:raw_ibus=%u:raw_vbus=%u\r\n",
+                       ADC_GetRawIa(), ADC_GetRawIb(), ADC_GetRawIc(), ADC_GetRawIbus(), ADC_GetRawVbus());
+    UART_SendTelemetry("@DBG:CH:ZERO:mA:ia=%ld:ib=%ld:ic=%ld:vbus=%ldmV\r\n",
                        (long)i1_zero, (long)i2_zero, (long)in_zero, (long)ADC_GetVbus_mV());
 
     PWM_SetDuty1(5, 0, 0);
@@ -390,9 +413,9 @@ int8_t Autotune_DetectChannel(void) {
     for (uint8_t w = 0; w < 40; w++) {
         delay_us(500);
         ADC_StartConversion();
-        i1_test = ADC_GetI1_mA();
-        i2_test = ADC_GetI2_mA();
-        in_test = ADC_GetIres_mA();
+        i1_test = ADC_GetIa_mA();
+        i2_test = ADC_GetIb_mA();
+        in_test = ADC_GetIc_mA();
         int32_t m = at_abs32(i1_test - i1_zero);
         if (at_abs32(i2_test - i2_zero) > m) m = at_abs32(i2_test - i2_zero);
         if (at_abs32(in_test - in_zero) > m) m = at_abs32(in_test - in_zero);
@@ -405,9 +428,9 @@ int8_t Autotune_DetectChannel(void) {
         (unsigned long)TIM1->CCR1, (unsigned long)TIM1->CNT,
         (unsigned long)TIM1->CR1, (unsigned long)TIM1->BDTR, PROTECT_IsFault());
 
-    UART_SendTelemetry("@DBG:CH:TEST:raw_i1=%u:raw_i2=%u:raw_ires=%u:raw_vbus=%u\r\n",
-                       ADC_GetRawI1(), ADC_GetRawI2(), ADC_GetRawIres(), ADC_GetRawVbus());
-    UART_SendTelemetry("@DBG:CH:TEST:mA:i1=%ld:i2=%ld:ires=%ld:vbus=%ldmV\r\n",
+    UART_SendTelemetry("@DBG:CH:TEST:raw_ia=%u:raw_ib=%u:raw_ic=%u:raw_ibus=%u:raw_vbus=%u\r\n",
+                       ADC_GetRawIa(), ADC_GetRawIb(), ADC_GetRawIc(), ADC_GetRawIbus(), ADC_GetRawVbus());
+    UART_SendTelemetry("@DBG:CH:TEST:mA:ia=%ld:ib=%ld:ic=%ld:vbus=%ldmV\r\n",
                        (long)i1_test, (long)i2_test, (long)in_test, (long)ADC_GetVbus_mV());
 
     /* Снимок PWM/EN ДО отключения — иначе к моменту анализа NO_CURRENT
@@ -443,10 +466,10 @@ int8_t Autotune_DetectChannel(void) {
          * (CCR/ARR/MOE/CEN), EN-пины, PROTECT. Разбито на короткие строки,
          * чтобы не упереться в лимит UART_SendTelemetry buf[256]. */
         UART_SendStr("@FAIL:NO_CURRENT\r\n");
-        UART_SendTelemetry("@FAIL:ADC:OFFSET:i1=%u:i2=%u:ires=%u\r\n",
-            ADC_GetOffsetI1(), ADC_GetOffsetI2(), ADC_GetOffsetIres());
-        UART_SendTelemetry("@FAIL:ADC:RAW_TEST:i1=%u:i2=%u:ires=%u:vbus=%u\r\n",
-            ADC_GetRawI1(), ADC_GetRawI2(), ADC_GetRawIres(), ADC_GetRawVbus());
+        UART_SendTelemetry("@FAIL:ADC:OFFSET:ia=%u:ib=%u:ic=%u:ibus=%u\r\n",
+            ADC_GetOffsetIa(), ADC_GetOffsetIb(), ADC_GetOffsetIc(), ADC_GetOffsetIbus());
+        UART_SendTelemetry("@FAIL:ADC:RAW_TEST:ia=%u:ib=%u:ic=%u:ibus=%u:vbus=%u\r\n",
+            ADC_GetRawIa(), ADC_GetRawIb(), ADC_GetRawIc(), ADC_GetRawIbus(), ADC_GetRawVbus());
         UART_SendTelemetry("@FAIL:PWM:TIM1:CCR1=%lu:ARR=%lu\r\n",
             (unsigned long)snap_ccr1, (unsigned long)snap_arr1);
         UART_SendTelemetry("@FAIL:PWM:MOE=%d:CEN1=%d:CEN8=%d\r\n",
@@ -509,7 +532,17 @@ int8_t Autotune_HoldVector(uint16_t theta_deg, int32_t hold_ms) {
     PWM_Disable();
     ADC_InjectedStop();
     __DSB();
-    ADC_CalibrateOffsets();
+    {
+        int cal_rc = ADC_CalibrateOffsets();
+        if (cal_rc != 0) {
+            PWM_Disable();
+            ADC_InjectedStop();
+            g_autotune_busy = 0;
+            NVIC_EnableIRQ(ADC1_2_IRQn);
+            UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+            return (int8_t)cal_rc;
+        }
+    }
     PWM_SetDuty1(0u, 0u, 0u);
     PWM_SetDuty2(100u, 100u, 100u);
     both_enable();
@@ -518,7 +551,7 @@ int8_t Autotune_HoldVector(uint16_t theta_deg, int32_t hold_ms) {
     for (t = 0; t < hold_ms; t += 50) {
         delay_us(50000u);
         (void)ADC_StartConversion();
-        i1 = ADC_GetI1_mA(); i2 = ADC_GetI2_mA(); ir = ADC_GetIres_mA();
+        i1 = ADC_GetIa_mA(); i2 = ADC_GetIb_mA(); ir = ADC_GetIc_mA();
         if ((i1 < 0 ? -i1 : i1) > i1m) i1m = (i1 < 0 ? -i1 : i1);
         if ((i2 < 0 ? -i2 : i2) > i2m) i2m = (i2 < 0 ? -i2 : i2);
         if ((ir < 0 ? -ir : ir) > irm) irm = (ir < 0 ? -ir : ir);
@@ -561,7 +594,17 @@ int8_t Autotune_ServiceVector(uint16_t cu, uint16_t cv, uint16_t cw, int32_t hol
     PWM_Disable();
     ADC_InjectedStop();
     __DSB();
-    ADC_CalibrateOffsets();
+    {
+        int cal_rc = ADC_CalibrateOffsets();
+        if (cal_rc != 0) {
+            PWM_Disable();
+            ADC_InjectedStop();
+            g_autotune_busy = 0;
+            NVIC_EnableIRQ(ADC1_2_IRQn);
+            UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+            return (int8_t)cal_rc;
+        }
+    }
 
     for (t = 0; t < 3; ++t) { p.tim1_ccr[t] = 0u; p.tim8_ccr[t] = 0u; }
     p.tim1_ccr[0] = cu; p.tim1_ccr[1] = cv; p.tim1_ccr[2] = cw;
@@ -587,7 +630,7 @@ int8_t Autotune_ServiceVector(uint16_t cu, uint16_t cv, uint16_t cw, int32_t hol
         /* Сервисный путь публикует context.valid=false намеренно — берём кадр как есть. */
         if (!ADC_GetLatestFrame(&f)) continue;
         if (f.status == ADC_FRAME_NOT_ARMED) continue;
-        i1 = f.idc1_ma; i2 = f.idc2_ma; ir = f.ict_ma;
+        i1 = f.ia_ma; i2 = f.ib_ma; ir = f.ic_ma;
         if (n == 0) { i1min = i1max = i1; i2min = i2max = i2; }
         if (i1 < i1min) i1min = i1;
         if (i1 > i1max) i1max = i1;
@@ -625,7 +668,17 @@ int8_t Autotune_ProbeDuty(uint16_t duty_pct, int32_t hold_ms) {
     PWM_Disable();
     ADC_InjectedStop();
     __DSB();
-    ADC_CalibrateOffsets();
+    {
+        int cal_rc = ADC_CalibrateOffsets();
+        if (cal_rc != 0) {
+            PWM_Disable();
+            ADC_InjectedStop();
+            g_autotune_busy = 0;
+            NVIC_EnableIRQ(ADC1_2_IRQn);
+            UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+            return (int8_t)cal_rc;
+        }
+    }
     PWM_SetDuty1(0u, 0u, 0u);
     PWM_SetDuty2(100u, 100u, 100u);
     both_enable();
@@ -633,7 +686,7 @@ int8_t Autotune_ProbeDuty(uint16_t duty_pct, int32_t hold_ms) {
     for (t = 0; t < hold_ms; t += 50) {
         delay_us(50000u);
         (void)ADC_StartConversion();
-        s1 += ADC_GetI1_mA(); s2 += ADC_GetI2_mA(); sr += ADC_GetIres_mA(); n++;
+        s1 += ADC_GetIa_mA(); s2 += ADC_GetIb_mA(); sr += ADC_GetIc_mA(); n++;
     }
     PWM_SetDuty1(0u, 0u, 0u);
     PWM_Disable();
@@ -665,16 +718,26 @@ int8_t Autotune_ProbePhase(uint8_t phase) {
     PWM_Disable();
     ADC_InjectedStop();
     __DSB();
-    ADC_CalibrateOffsets();
+    {
+        int cal_rc = ADC_CalibrateOffsets();
+        if (cal_rc != 0) {
+            PWM_Disable();
+            ADC_InjectedStop();
+            g_autotune_busy = 0;
+            NVIC_EnableIRQ(ADC1_2_IRQn);
+            UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+            return (int8_t)cal_rc;
+        }
+    }
 
     PWM_SetDuty1(0, 0, 0);
     PWM_SetDuty2(100, 100, 100);
     both_enable();
 
     ADC_StartConversion();
-    int32_t i1_zero = ADC_GetI1_mA();
-    int32_t i2_zero = ADC_GetI2_mA();
-    int32_t in_zero = ADC_GetIres_mA();
+    int32_t i1_zero = ADC_GetIa_mA();
+    int32_t i2_zero = ADC_GetIb_mA();
+    int32_t in_zero = ADC_GetIc_mA();
     UART_SendTelemetry("@DBG:CH%c:ZERO:i1=%ld:i2=%ld:ires=%ld:vbus=%ld\r\n",
                        names[phase][0], (long)i1_zero, (long)i2_zero,
                        (long)in_zero, (long)ADC_GetVbus_mV());
@@ -691,9 +754,9 @@ int8_t Autotune_ProbePhase(uint8_t phase) {
     for (uint8_t w = 0; w < 40; w++) {
         delay_us(500);
         ADC_StartConversion();
-        i1_t = ADC_GetI1_mA();
-        i2_t = ADC_GetI2_mA();
-        in_t = ADC_GetIres_mA();
+        i1_t = ADC_GetIa_mA();
+        i2_t = ADC_GetIb_mA();
+        in_t = ADC_GetIc_mA();
         int32_t m = at_abs32(i1_t - i1_zero);
         if (at_abs32(i2_t - i2_zero) > m) m = at_abs32(i2_t - i2_zero);
         if (at_abs32(in_t - in_zero) > m) m = at_abs32(in_t - in_zero);
@@ -729,10 +792,10 @@ cleanup:
 static int32_t AT_ReadCurrentChannel_mA(AtCurrentChannel ch) {
     int32_t i = 0;
     switch (ch) {
-        case AT_CH_I1: i = ADC_GetI1_mA(); break;
-        case AT_CH_I2: i = ADC_GetI2_mA(); break;
-        case AT_CH_IN: i = ADC_GetIres_mA(); break;
-        default:       i = ADC_GetIres_mA(); break;
+        case AT_CH_I1: i = ADC_GetIa_mA(); break;
+        case AT_CH_I2: i = ADC_GetIb_mA(); break;
+        case AT_CH_IN: i = ADC_GetIc_mA(); break;
+        default:       i = ADC_GetIc_mA(); break;
     }
     return i * g_motor_params.current_sign;
 }
@@ -802,25 +865,33 @@ static int8_t AT_SafetyCheck(void) {
      * до 5 попыток по 100 мс (итого не более 500 мс, и только если ток
      * реально не нулевой; в штатном случае цикл завершается на первой
      * итерации без задержки). */
-    int32_t i1 = 0, i2 = 0, in = 0;
+    int32_t i1 = 0, i2 = 0, in = 0, ibus = 0;
     for (uint8_t retry = 0; retry < 5; retry++) {
         ADC_StartConversion();
-        i1 = at_abs32(ADC_GetI1_mA());
-        i2 = at_abs32(ADC_GetI2_mA());
-        in = at_abs32(ADC_GetIres_mA());
-        if (i1 <= 50 && i2 <= 50 && in <= 50) {
-            ADC_CalibrateOffsets();
+        i1 = at_abs32(ADC_GetIa_mA());
+        i2 = at_abs32(ADC_GetIb_mA());
+        in = at_abs32(ADC_GetIc_mA());
+        ibus = at_abs32(ADC_GetIbus_mA());
+        if (i1 <= 50 && i2 <= 50 && in <= 50 && ibus <= 50) {
+            int cal_rc = ADC_CalibrateOffsets();
+            if (cal_rc != 0) {
+                PWM_Disable();
+                ADC_InjectedStop();
+                g_autotune_busy = 0;
+                UART_SendTelemetry("@AT:ERROR:CAL_FAILED:rc=%d\r\n", cal_rc);
+                return (int8_t)cal_rc;
+            }
             break;
         }
         if (retry == 0) {
-            UART_SendTelemetry("@AT:WARN:RESIDUAL_CURRENT:I1=%ld:I2=%ld:Ires=%ld:RETRYING\r\n",
-                               (long)i1, (long)i2, (long)in);
+            UART_SendTelemetry("@AT:WARN:RESIDUAL_CURRENT:IA=%ld:IB=%ld:IC=%ld:IBUS=%ld:RETRYING\r\n",
+                               (long)i1, (long)i2, (long)in, (long)ibus);
         }
         delay_us(100000);
     }
-    if (i1 > 50 || i2 > 50 || in > 50) {
-        UART_SendTelemetry("@AT:ERROR:NONZERO_CURRENT:I1=%ld:I2=%ld:Ires=%ld\r\n",
-                           (long)i1, (long)i2, (long)in);
+    if (i1 > 50 || i2 > 50 || in > 50 || ibus > 50) {
+        UART_SendTelemetry("@AT:ERROR:NONZERO_CURRENT:IA=%ld:IB=%ld:IC=%ld:IBUS=%ld\r\n",
+                           (long)i1, (long)i2, (long)in, (long)ibus);
         return -3;
     }
     return 0;
@@ -944,7 +1015,7 @@ int8_t Autotune_MeasureRs_IV(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     PWM_SetDuty1(0, 0, 0);
     PWM_SetDuty2(100, 100, 100);
@@ -1207,7 +1278,7 @@ int8_t Autotune_MeasureAllPairs(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     /* Сброс старых результатов по парам — иначе при частичном измерении
      * valid-флаги от предыдущего запуска могут попасть в статистику. */
@@ -1328,7 +1399,7 @@ int8_t Autotune_Idle(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     /* retcode — единая точка выхода через cleanup; valid_reps —
      * сколько повторов дали валидные Rs и Ls. */
@@ -1612,7 +1683,7 @@ int8_t Autotune_MeasureLs_OEW(void) {
     int8_t rc = AT_SafetyCheck(); if (rc < 0) return rc;
     if (g_motor_params.current_channel == AT_CH_UNKNOWN) { if (Autotune_DetectChannel() < 0) return -4; }
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     int8_t retcode = 0;
     uint16_t arr = PWM_GetARR();
@@ -1846,7 +1917,7 @@ int8_t Autotune_MeasureRr(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     int8_t retcode = 0;
     /* Инициализация до всех goto-переходов (аудит P2:
@@ -2115,7 +2186,7 @@ int8_t Autotune_MeasureNoLoad(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     /* Аудит P2: инициализация до goto noload_disable. */
     int32_t vbus = 0;
@@ -2293,7 +2364,7 @@ int8_t Autotune_Scope(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     PWM_SetDuty1(0,0,0);
     PWM_SetDuty2(100,100,100);
@@ -2316,9 +2387,9 @@ int8_t Autotune_Scope(void) {
         ADC_StartConversion();
         ADC_WaitForEOC();
 
-        int32_t i1  = ADC_GetI1_mA();
-        int32_t i2  = ADC_GetI2_mA();
-        int32_t in  = ADC_GetIres_mA();
+        int32_t i1  = ADC_GetIa_mA();
+        int32_t i2  = ADC_GetIb_mA();
+        int32_t in  = ADC_GetIc_mA();
         int32_t vbus = ADC_GetVbus_mV();
 
         if (at_abs32(i1) > AT_SCOPE_MAX_CURRENT_MA ||
@@ -2441,7 +2512,7 @@ int8_t Autotune_MeasureLs_Position(void) {
         UART_SendStr("@AT:LSPOS:ERROR:RS_NOT_MEASURED\r\n"); return -6;
     }
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
     int8_t retcode = 0;
     int32_t ls_vals[AUTOTUNE_MAX_REPEATS]; uint8_t cnt = 0;
     for (uint8_t pos = 0; pos < AUTOTUNE_MAX_REPEATS; pos++) {
@@ -2610,7 +2681,7 @@ int8_t Autotune_MeasureTr_Step(void) {
     }
 
     AT_TestSession session;
-    AT_TestBegin(&session);
+    if (AT_TestBegin(&session) != 0) return -1;
 
     int8_t retcode = 0;
     int32_t samples[AT_TR_N_SAMPLES];

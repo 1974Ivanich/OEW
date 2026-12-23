@@ -24,7 +24,7 @@
  * контрактом.
  */
 #define FOC_TELEMETRY_FMT \
-    "@FOC:t=%lu:run_id=%s:map_id=M0:map_crc32=%08lX:I1=%ld:I2=%ld:Ires=%ld:" \
+    "@FOC:t=%lu:run_id=%s:map_id=M0:map_crc32=%08lX:IA=%ld:IB=%ld:IC=%ld:IBUS=%ld:" \
     "Id=%ld:Iq=%ld:Id_ref=%ld:Iq_ref=%ld:VBUS=%ld:STATE=%u:SPD=%ld:TH=%ld:" \
     "sector=%u:window=%u:CCR1=%u:CCR2=%u:CCR3=%u:ADC_STATUS=%u:" \
     "FAULT=%d:FAULT_R=%d:FAIL=%d:RUN=%d:em_stop1=%u:em_stop2=%u:" \

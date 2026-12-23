@@ -43,9 +43,10 @@ void ADC_SetExpectedWindow(uint8_t sector, uint8_t window, bool valid)
 { (void)sector; (void)window; (void)valid; }
 void ADC_SetControlAdmission(bool admitted) { (void)admitted; }
 bool ADC_OffsetsAreValid(void) { return offsets_valid; }
-uint16_t ADC_GetOffsetI1(void) { return (uint16_t)off_i1; }
-uint16_t ADC_GetOffsetI2(void) { return (uint16_t)off_i2; }
-uint16_t ADC_GetOffsetIres(void) { return (uint16_t)off_ires; }
+uint16_t ADC_GetOffsetIa(void) { return (uint16_t)off_i1; }
+uint16_t ADC_GetOffsetIb(void) { return (uint16_t)off_i2; }
+uint16_t ADC_GetOffsetIc(void) { return (uint16_t)off_ires; }
+uint16_t ADC_GetOffsetIbus(void) { return (uint16_t)off_ires; }
 
 bool PWM_HardwareInterlockHealthy(void) { return hw_interlock; }
 bool PWM_BreakFaultActive(void) { return false; }

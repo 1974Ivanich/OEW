@@ -35,8 +35,10 @@ bool ADC_InjectedIsArmed(void) { return host_armed; }
 int  ADC_StartConversion(void) { return host_conv_rc; }
 int32_t ADC_GetVbus_mV(void) { return host_frame.vbus_mv; }
 int32_t ADC_ReadVbusRegularMv(void) { return host_regular_vbus_mv; }
-int32_t ADC_GetI1_mA(void) { return host_frame.idc1_ma; }
-int32_t ADC_GetI2_mA(void) { return host_frame.idc2_ma; }
+int32_t ADC_GetIa_mA(void) { return host_frame.ia_ma; }
+int32_t ADC_GetIb_mA(void) { return host_frame.ib_ma; }
+int32_t ADC_GetIc_mA(void) { return host_frame.ic_ma; }
+int32_t ADC_GetIbus_mA(void) { return host_frame.ibus_ma; }
 void PWM_Disable(void) { host_pwm_disable_calls++; }
 void PWM_InvalidateSampleContext(void) { host_invalidate_calls++; }
 /* Direct SD health doubles for RequestClear. */
@@ -54,11 +56,13 @@ static void host_reset(void) {
     PROTECT_Init();
 }
 
-static AdcFrame make_frame(AdcFrameStatus status, int32_t i1, int32_t i2, int32_t vbus) {
+static AdcFrame make_frame(AdcFrameStatus status, int32_t ia, int32_t ib, int32_t vbus) {
     AdcFrame f;
     f.status = status;
-    f.idc1_ma = i1;
-    f.idc2_ma = i2;
+    f.ia_ma = ia;
+    f.ib_ma = ib;
+    f.ic_ma = 0;
+    f.ibus_ma = 0;
     f.vbus_mv = vbus;
     f.sequence = 1u;
     f.tim1_sector = 0u;
@@ -85,10 +89,26 @@ int main(void) {
     PROTECT_CheckFrame(&host_frame);
     assert(host_pwm_disable_calls == 1);
 
-    /* 2. VALID + idc2 = -13 А → OVERCURRENT (оба шунта, знак не важен) */
+    /* 2. VALID + ib = -13 А → OVERCURRENT */
     host_reset();
     host_has_frame = true;
     host_frame = make_frame(ADC_FRAME_VALID, 0, -13000, 150000);
+    PROTECT_CheckFrame(&host_frame);
+    assert(PROTECT_IsFault() && PROTECT_GetFaultReason() == PROTECT_FAULT_OVERCURRENT);
+
+    /* 2b. VALID + ic = 13 А → OVERCURRENT */
+    host_reset();
+    host_has_frame = true;
+    host_frame = make_frame(ADC_FRAME_VALID, 0, 0, 150000);
+    host_frame.ic_ma = 13000;
+    PROTECT_CheckFrame(&host_frame);
+    assert(PROTECT_IsFault() && PROTECT_GetFaultReason() == PROTECT_FAULT_OVERCURRENT);
+
+    /* 2c. VALID + ibus = -13 А → OVERCURRENT */
+    host_reset();
+    host_has_frame = true;
+    host_frame = make_frame(ADC_FRAME_VALID, 0, 0, 150000);
+    host_frame.ibus_ma = -13000;
     PROTECT_CheckFrame(&host_frame);
     assert(PROTECT_IsFault() && PROTECT_GetFaultReason() == PROTECT_FAULT_OVERCURRENT);
 

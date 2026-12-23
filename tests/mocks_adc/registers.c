@@ -8,7 +8,10 @@ int ADC_HostTickMs(void) { return (int)sys_tick_ms; }
 
 ADC_TypeDef host_adc1;
 ADC_TypeDef host_adc2;
+ADC_TypeDef host_adc3;
+ADC_TypeDef host_adc4;
 ADC_Common_TypeDef host_adc12_common;
+ADC_Common_TypeDef host_adc345_common;
 RCC_TypeDef host_rcc;
 DWT_Type host_dwt;
 

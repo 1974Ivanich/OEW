@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,14 @@ def _trace_sections(doc: Any) -> tuple[list[dict], list[dict]]:
 
 def _build_mock(out_dir: Path) -> Path:
     library = out_dir / "libmock_cordic.so"
-    cc = shlex.split(os.environ.get("CC", "cc"))
+    # На Windows штатного `cc` нет: пробуем CC, затем cc, затем gcc (MinGW).
+    compiler = os.environ.get("CC")
+    if not compiler:
+        compiler = shutil.which("cc") or shutil.which("gcc") or "cc"
+    # Путь Windows-компилятора нельзя прогонять через POSIX shlex: обратные
+    # слэши съедаются как escape. Полный путь ищем через which и берём как есть.
+    resolved = compiler if Path(compiler).exists() else shutil.which(compiler)
+    cc = [resolved] if resolved else shlex.split(compiler, posix=(os.name != "nt"))
     subprocess.run([*cc, "-std=c99", "-O2", "-fPIC", "-shared",
                     "-I", str(INCLUDE_DIR), str(MOCK_SOURCE), "-o", str(library)],
                    check=True, capture_output=True, text=True)
@@ -128,7 +136,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         doc = json.loads(args.trace.read_text(encoding="utf-8"))
         _trace_sections(doc)
-        with tempfile.TemporaryDirectory(prefix="cordic-mock-") as tmp:
+        # На Windows DLL остаётся загруженной до конца процесса: очистку
+        # временного каталога не считаем ошибкой входа.
+        with tempfile.TemporaryDirectory(prefix="cordic-mock-",
+                                         ignore_cleanup_errors=True) as tmp:
             lib = ctypes.CDLL(str(_build_mock(Path(tmp))))
             max_sc, worst_sc, max_atan2, worst_atan2 = compare(doc, lib)
     except (OSError, json.JSONDecodeError, InputError, subprocess.CalledProcessError) as exc:

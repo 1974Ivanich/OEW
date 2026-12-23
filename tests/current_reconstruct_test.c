@@ -29,9 +29,9 @@ int main(void)
     assert(CurrentRecon_IsReady());
 
     memset(&frame, 0, sizeof(frame));
-    frame.idc1_ma = 1000;
-    frame.idc2_ma = -2000;
-    frame.ict_ma = 777;
+    frame.ia_ma = 1000;
+    frame.ib_ma = -2000;
+    frame.ibus_ma = 777;
     frame.sequence = 42u;
     frame.tim1_sector = 4u;
     frame.sample_window = 1u;
@@ -42,7 +42,7 @@ int main(void)
     assert(currents.iv_ma == -2000);
     assert(currents.iw_ma == 1000);
     assert(currents.iu_ma + currents.iv_ma + currents.iw_ma == 0);
-    assert(currents.ict_ma == 777);
+    assert(currents.ibus_ma == 777);
 
     frame.status = ADC_FRAME_WINDOW_INVALID;
     assert(!Current_Reconstruct(&frame, &currents));

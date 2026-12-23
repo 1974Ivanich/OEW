@@ -64,7 +64,9 @@ int main(void)
     assert((host_tim8.CR1 & TIM_CR1_CEN) == 0u);
     /* Removed interposer pins PB4/PB5/PB11/PB13 are not configured/driven. */
     assert((host_gpiob.MODER & ((3u << (4u * 2u)) | (3u << (5u * 2u)) |
-                                (3u << (11u * 2u)) | (3u << (13u * 2u)))) == 0u);
+                                (3u << (11u * 2u)))) == 0u);
+    assert((host_gpiob.MODER & ((3u << (13u * 2u)) | (3u << (14u * 2u)))) ==
+           ((3u << (13u * 2u)) | (3u << (14u * 2u))));
 
     puts("pwm_break_init_test: PASS");
     return 0;

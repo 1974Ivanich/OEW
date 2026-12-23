@@ -90,7 +90,9 @@ int main(void)
     assert((host_tim1.AF1 & (1u << 0)) != 0u && (host_tim1.AF1 & (1u << 9)) == 0u);
     assert((host_tim8.AF1 & (1u << 0)) != 0u && (host_tim8.AF1 & (1u << 9)) == 0u);
     assert((host_gpiob.MODER & ((3u << (4u * 2u)) | (3u << (5u * 2u)) |
-                                (3u << (11u * 2u)) | (3u << (13u * 2u)))) == 0u);
+                                (3u << (11u * 2u)))) == 0u);
+    assert((host_gpiob.MODER & ((3u << (13u * 2u)) | (3u << (14u * 2u)))) ==
+           ((3u << (13u * 2u)) | (3u << (14u * 2u))));
     assert(PWM_Enable() == PWM_ENABLE_CONTEXT_INVALID);
 
     assert(PWM_SetControlVector(1000, -1000, 2000, &valid));

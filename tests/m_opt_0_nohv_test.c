@@ -77,9 +77,10 @@ void ADC_SetExpectedWindow(uint8_t sector, uint8_t window, bool valid)
 { (void)sector; (void)window; (void)valid; }
 void ADC_SetControlAdmission(bool admitted) { (void)admitted; }
 bool ADC_OffsetsAreValid(void) { return mock_offsets_valid; }
-uint16_t ADC_GetOffsetI1(void) { return 2048u; }
-uint16_t ADC_GetOffsetI2(void) { return 2048u; }
-uint16_t ADC_GetOffsetIres(void) { return 0u; }
+uint16_t ADC_GetOffsetIa(void) { return 2048u; }
+uint16_t ADC_GetOffsetIb(void) { return 2048u; }
+uint16_t ADC_GetOffsetIc(void) { return 2048u; }
+uint16_t ADC_GetOffsetIbus(void) { return 2048u; }
 
 bool PWM_HardwareInterlockHealthy(void) { return mock_interlock; }
 bool PWM_BreakFaultActive(void) { return false; }
@@ -203,11 +204,14 @@ static AdcFrame no_hv_frame(const MapCaptureRequest *request)
     frame.sample_window = request->window_candidate;
     frame.raw_vbus = 2u;
     frame.vbus_mv = 201;
-    frame.raw_idc1 = 2048u;
-    frame.raw_idc2 = 2048u;
-    frame.raw_ct = 2048u;
-    frame.idc1_ma = 0;
-    frame.idc2_ma = 0;
+    frame.raw_ia = 2048u;
+    frame.raw_ib = 2048u;
+    frame.raw_ic = 2048u;
+    frame.raw_ibus = 2048u;
+    frame.ia_ma = 0;
+    frame.ib_ma = 0;
+    frame.ic_ma = 0;
+    frame.ibus_ma = 0;
     frame.sequence = 1u;
     return frame;
 }

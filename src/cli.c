@@ -43,7 +43,8 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
     if (strcmp(line, "a") == 0) {
         CLI_AdcRaw raw;
         ops->adc_start(); ops->adc_raw(&raw);
-        ops->send_telem("@ADC:I1=%u:I2=%u:Ires=%u:VBUS=%u\r\n> ", raw.i1, raw.i2, raw.ires, raw.vbus);
+        ops->send_telem("@ADC:IA=%u:IB=%u:IC=%u:IBUS=%u:VBUS=%u\r\n> ",
+                        raw.ia, raw.ib, raw.ic, raw.ibus, raw.vbus);
     } else if (sscanf(line, "a=%u", &u1) == 1) {
         if (u1 == 0u) { state->adc_stream_period_ms = 0u; ops->send_dbg("ADC stream stopped\r\n> "); }
         else if (u1 >= 50u && u1 <= 1000u) {
@@ -52,7 +53,9 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         } else ops->send_dbg("err: N must be 0 or 50..1000\r\n> ");
     } else if (strcmp(line, "a?") == 0) {
         CLI_AdcOffsets off; ops->adc_offsets(&off);
-        ops->send_telem("@ADC:STATUS:offset_i1=%u:stream=%lu\r\n> ", off.offset_i1,
+        ops->send_telem("@ADC:STATUS:offset_ia=%u:offset_ib=%u:offset_ic=%u:offset_ibus=%u:offset_vbus=%u:vbus_valid=%u:stream=%lu\r\n> ",
+                        off.offset_ia, off.offset_ib, off.offset_ic, off.offset_ibus,
+                        off.offset_vbus, off.vbus_valid,
                         (unsigned long)state->adc_stream_period_ms);
     } else if (strcmp(line, "c") == 0) {
         if (ops->pwm_is_enabled()) send_text(ops, "err: PWM running — stop FOC/Vf first\r\n> ");
@@ -61,10 +64,10 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
             CLI_AdcOffsets off;
             ops->adc_irq_disable(); rc = ops->adc_calibrate_256(); ops->adc_irq_enable(); ops->adc_offsets(&off);
             if (rc != 0) {
-                ops->send_telem("@ADC:CAL:FAIL:rc=%d (Ires unqualified or ADC not converged)\r\n> ", rc);
+                ops->send_telem("@ADC:CAL:FAIL:rc=%d (0=OK -1=busy/not converged -2=zero window -3=noise span)\r\n> ", rc);
             } else {
-                ops->send_telem("@ADC:CAL:offset_i1=%u:offset_i2=%u:offset_ires=%u\r\n> ",
-                                off.offset_i1, off.offset_i2, off.offset_ires);
+                ops->send_telem("@ADC:CAL:offset_ia=%u:offset_ib=%u:offset_ic=%u:offset_ibus=%u\r\n> ",
+                                off.offset_ia, off.offset_ib, off.offset_ic, off.offset_ibus);
             }
         }
     } else if (strcmp(line, "cv") == 0) {
@@ -82,39 +85,44 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
             }
         }
     } else if (strcmp(line, "ci 0") == 0 || strcmp(line, "ci 1") == 0 ||
-               strcmp(line, "ci 2") == 0) {
+               strcmp(line, "ci 2") == 0 || strcmp(line, "ci 3") == 0 ||
+               strcmp(line, "ci 4") == 0) {
         /* TZ_CURRENT_SHUNT_CALIBRATION.md: только сбор данных, без подгонки коэффициентов. */
         if (ops->pwm_is_enabled()) {
             send_text(ops, "err: PWM running - zero/PWM-off only\r\n> ");
         } else if (ops->adc_ci_window == 0) {
             send_text(ops, "err: ci unsupported\r\n> ");
         } else {
-            uint32_t ch = (line[3] == '1') ? 1u : ((line[3] == '2') ? 2u : 0u);
+            uint32_t ch = (uint32_t)(line[3] - '0');
             int rc;
             ops->adc_irq_disable();
             if (ch == 0u) {
-                /* ci 0: два окна — Inv1 и Inv2 (разные ADC, смешивать нельзя). */
-                CLI_CiWindow w1, w2;
-                rc = ops->adc_ci_window(1u, &w1);
-                if (rc == 0) rc = ops->adc_ci_window(2u, &w2);
+                CLI_CiWindow wa, wb, wc, wbus;
+                rc = ops->adc_ci_window(1u, &wa);
+                if (rc == 0) rc = ops->adc_ci_window(2u, &wb);
+                if (rc == 0) rc = ops->adc_ci_window(3u, &wc);
+                if (rc == 0) rc = ops->adc_ci_window(4u, &wbus);
                 ops->adc_irq_enable();
                 if (rc == 0) {
-                    ops->send_telem("@CI:ZERO:samples=%lu:raw_i1_avg=%lu:raw_i2_avg=%lu:raw_i1_min=%u:raw_i1_max=%u:raw_i2_min=%u:raw_i2_max=%u:dt_ms=%lu:vbus_mv=%ld\r\n> ",
-                                    (unsigned long)w1.samples, (unsigned long)w1.raw_avg,
-                                    (unsigned long)w2.raw_avg, w1.raw_min, w1.raw_max,
-                                    w2.raw_min, w2.raw_max, (unsigned long)w2.dt_ms,
-                                    (long)w2.vbus_mv);
+                    ops->send_telem("@CI:ZERO:samples=%lu:raw_ia_avg=%lu:raw_ib_avg=%lu:raw_ic_avg=%lu:raw_ibus_avg=%lu:raw_ia_min=%u:raw_ia_max=%u:raw_ib_min=%u:raw_ib_max=%u:raw_ic_min=%u:raw_ic_max=%u:raw_ibus_min=%u:raw_ibus_max=%u:dt_ms=%lu:vbus_mv=%ld\r\n> ",
+                                    (unsigned long)wa.samples,
+                                    (unsigned long)wa.raw_avg, (unsigned long)wb.raw_avg,
+                                    (unsigned long)wc.raw_avg, (unsigned long)wbus.raw_avg,
+                                    wa.raw_min, wa.raw_max, wb.raw_min, wb.raw_max,
+                                    wc.raw_min, wc.raw_max, wbus.raw_min, wbus.raw_max,
+                                    (unsigned long)wbus.dt_ms, (long)wbus.vbus_mv);
                 }
             } else {
+                static const char *const ch_names[5] = { "", "ia", "ib", "ic", "ibus" };
                 CLI_CiWindow w;
                 rc = ops->adc_ci_window(ch, &w);
                 ops->adc_irq_enable();
                 if (rc == 0) {
-                    ops->send_telem("@CI:PT%lu:samples=%lu:raw_i%lu_avg=%lu:raw_i%lu_min=%u:raw_i%lu_max=%u:dt_ms=%lu:vbus_mv=%ld\r\n> ",
+                    ops->send_telem("@CI:PT%lu:samples=%lu:raw_%s_avg=%lu:raw_%s_min=%u:raw_%s_max=%u:dt_ms=%lu:vbus_mv=%ld\r\n> ",
                                     (unsigned long)ch, (unsigned long)w.samples,
-                                    (unsigned long)ch, (unsigned long)w.raw_avg,
-                                    (unsigned long)ch, w.raw_min,
-                                    (unsigned long)ch, w.raw_max, (unsigned long)w.dt_ms,
+                                    ch_names[ch], (unsigned long)w.raw_avg,
+                                    ch_names[ch], w.raw_min,
+                                    ch_names[ch], w.raw_max, (unsigned long)w.dt_ms,
                                     (long)w.vbus_mv);
                 }
             }
@@ -129,8 +137,9 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         } else {
             CLI_AdcOffsets off;
             ops->adc_offsets(&off);
-            ops->send_telem("@CI:OFF:offset_i1=%lu:offset_i2=%lu\r\n> ",
-                            (unsigned long)off.offset_i1, (unsigned long)off.offset_i2);
+            ops->send_telem("@CI:OFF:offset_ia=%lu:offset_ib=%lu:offset_ic=%lu:offset_ibus=%lu\r\n> ",
+                            (unsigned long)off.offset_ia, (unsigned long)off.offset_ib,
+                            (unsigned long)off.offset_ic, (unsigned long)off.offset_ibus);
         }
     } else if (strcmp(line, "al") == 0) {
         /* TZ_ALIGN_CHECK_AND_TWO_GATE_FIRST_START_PC3.md: report-only
@@ -167,9 +176,9 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
                 ops->send_telem("@AL:FAIL:vector\r\n> ");
             } else {
                 ops->adc_start(); ops->adc_raw(&raw);
-                ops->send_telem("@AL:OK:code=0:u=%u:uu=%u:v=%u:vv=%u:w=%u:ww=%u:i1_ma=%ld:i2_ma=%ld:align=0 (1=v1_rev 2=v2_rev 3=both; report-only)\r\n> ",
+                ops->send_telem("@AL:OK:code=0:u=%u:uu=%u:v=%u:vv=%u:w=%u:ww=%u:ia_ma=%ld:ib_ma=%ld:align=0 (1=v1_rev 2=v2_rev 3=both; report-only)\r\n> ",
                                 v1[0], v2[0], v1[1], v2[1], v1[2], v2[2],
-                                (long)raw.i1, (long)raw.i2);
+                                (long)raw.ia, (long)raw.ib);
             }
         }
     } else if (strcmp(line, "al off") == 0) {

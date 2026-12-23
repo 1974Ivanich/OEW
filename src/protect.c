@@ -82,11 +82,14 @@ static bool protect_frame_status_reason(AdcFrameStatus status,
     }
 }
 
-static void protect_check_values(int32_t idc1_ma, int32_t idc2_ma,
+static void protect_check_values(int32_t ia_ma, int32_t ib_ma,
+                                 int32_t ic_ma, int32_t ibus_ma,
                                  int32_t vbus_mv)
 {
-    if (protect_abs_i32(idc1_ma) > PROTECT_I_MAX_MA ||
-        protect_abs_i32(idc2_ma) > PROTECT_I_MAX_MA) {
+    if (protect_abs_i32(ia_ma) > PROTECT_I_MAX_MA ||
+        protect_abs_i32(ib_ma) > PROTECT_I_MAX_MA ||
+        protect_abs_i32(ic_ma) > PROTECT_I_MAX_MA ||
+        protect_abs_i32(ibus_ma) > PROTECT_I_MAX_MA) {
         protect_latch(PROTECT_FAULT_OVERCURRENT);
         return;
     }
@@ -125,9 +128,9 @@ void PROTECT_CheckFrame(const AdcFrame *frame)
         return;
     }
 
-    /* Both DC-link shunts and Vbus belong to this exact sequence. CT remains
-     * diagnostic and is never substituted for a phase or link-current limit. */
-    protect_check_values(frame->idc1_ma, frame->idc2_ma, frame->vbus_mv);
+    /* All four INA240A1 channels (Ia, Ib, Ic, Ibus) and Vbus belong to this frame. */
+    protect_check_values(frame->ia_ma, frame->ib_ma, frame->ic_ma,
+                         frame->ibus_ma, frame->vbus_mv);
 }
 
 void PROTECT_LatchFrameCopyFailure(void)
@@ -170,7 +173,9 @@ void PROTECT_Check(void)
     if (!ADC_GetLatestFrame(&frame)) return;
     if (frame.status == ADC_FRAME_VALID || frame.status == ADC_FRAME_SERVICE_BUSY) {
         const int32_t vbus_mv = ADC_ReadVbusRegularMv();
-        if (vbus_mv >= 0) protect_check_values(frame.idc1_ma, frame.idc2_ma, vbus_mv);
+        if (vbus_mv >= 0) protect_check_values(frame.ia_ma, frame.ib_ma,
+                                               frame.ic_ma, frame.ibus_ma,
+                                               vbus_mv);
     }
 }
 
@@ -182,8 +187,10 @@ int PROTECT_IsFault(void)
 ProtectClearStatus PROTECT_RequestClear(void)
 {
     int32_t vbus;
-    int32_t idc1;
-    int32_t idc2;
+    int32_t ia;
+    int32_t ib;
+    int32_t ic;
+    int32_t ibus;
 
     if (!fault) return PROTECT_CLEAR_NOT_LATCHED;
     if (ADC_InjectedIsArmed()) return PROTECT_CLEAR_CONTROL_ACTIVE;
@@ -199,13 +206,17 @@ ProtectClearStatus PROTECT_RequestClear(void)
      * recovery-window checking. It cannot re-enable PWM; an explicit FOC start
      * still needs fresh calibration, map and context admission. */
     vbus = ADC_GetVbus_mV();
-    idc1 = ADC_GetI1_mA();
-    idc2 = ADC_GetI2_mA();
+    ia = ADC_GetIa_mA();
+    ib = ADC_GetIb_mA();
+    ic = ADC_GetIc_mA();
+    ibus = ADC_GetIbus_mA();
     if (vbus < PROTECT_VBUS_MIN_MV || vbus > PROTECT_VBUS_MAX_MV) {
         return PROTECT_CLEAR_VALUES_UNSAFE;
     }
-    if (protect_abs_i32(idc1) > PROTECT_I_MAX_MA / 2 ||
-        protect_abs_i32(idc2) > PROTECT_I_MAX_MA / 2) {
+    if (protect_abs_i32(ia) > PROTECT_I_MAX_MA / 2 ||
+        protect_abs_i32(ib) > PROTECT_I_MAX_MA / 2 ||
+        protect_abs_i32(ic) > PROTECT_I_MAX_MA / 2 ||
+        protect_abs_i32(ibus) > PROTECT_I_MAX_MA / 2) {
         return PROTECT_CLEAR_VALUES_UNSAFE;
     }
 

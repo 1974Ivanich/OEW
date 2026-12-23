@@ -94,8 +94,8 @@ MapSolverStatus MapMeasurement_SolveM(
 
     for (i = 0u; i < fit_count; ++i) {
         const MapMeasurementSample *sample = &accumulator->samples[i];
-        int32_t x0 = sample->capture.frame.idc1_ma;
-        int32_t x1 = sample->capture.frame.idc2_ma;
+        int32_t x0 = sample->capture.frame.ia_ma;
+        int32_t x1 = sample->capture.frame.ib_ma;
         int32_t y0 = selected_phase(&sample->reference,
                                     accumulator->qualification.phase_a);
         int32_t y1 = selected_phase(&sample->reference,
@@ -148,8 +148,8 @@ MapSolverStatus MapMeasurement_SolveM(
 
     for (i = 0u; i < accumulator->sample_count; ++i) {
         const MapMeasurementSample *sample = &accumulator->samples[i];
-        int32_t x0 = sample->capture.frame.idc1_ma;
-        int32_t x1 = sample->capture.frame.idc2_ma;
+        int32_t x0 = sample->capture.frame.ia_ma;
+        int32_t x1 = sample->capture.frame.ib_ma;
         int32_t y0 = selected_phase(&sample->reference, accumulator->qualification.phase_a);
         int32_t y1 = selected_phase(&sample->reference, accumulator->qualification.phase_b);
         int32_t e0 = predict_scaled(m00, m01, x0, x1) - y0;

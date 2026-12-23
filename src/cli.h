@@ -22,10 +22,10 @@ typedef enum {
 } CLI_AutotuneKind;
 
 typedef struct {
-    uint32_t i1, i2, ires, vbus;
+    uint32_t ia, ib, ic, ibus, vbus;
 } CLI_AdcRaw;
 typedef struct {
-    uint32_t offset_i1, offset_i2, offset_ires;
+    uint32_t offset_ia, offset_ib, offset_ic, offset_ibus;
     uint32_t offset_vbus, vbus_valid;
 } CLI_AdcOffsets;
 typedef struct {

@@ -204,7 +204,7 @@ bool MapCaptureProfile_BuildUploadManifest(const OewMapIdentity *identity,
 #define MAP_CAPTURE_BOARD_ADC_SIG      0x26B9B97Bu /* live from bench (ADC regs,
                                                    * stable across reboots);
                                                    * was placeholder 0x13572468 */
-#define MAP_CAPTURE_BOARD_CAL_SIG      0x13552B12u /* scale constants + valid=1,
+#define MAP_CAPTURE_BOARD_CAL_SIG      0x1A62E257u /* ADC_PHASE_UV_PER_A + VBUS_DIV + SAMPLES + valid=1,
                                                    * NO raw offsets (they drift
                                                    * per calibration); was
                                                    * placeholder 0x24681357 */
@@ -238,7 +238,7 @@ static const int16_t MAP_CAPTURE_BOARD_MOD[6][3] = {
  * offline pipeline even with perfect scope data: solver MAP_SOLVER_SINGULAR
  * (shunt excitation ~ rank-1 within one vector) and certifier
  * MAP_CERT_DEGENERATE (all row cells at one modulation point). Multiple
- * vectors per row give the solver 2-D (idc1,idc2) excitation and the
+ * vectors per row give the solver 2-D (ia,ib) excitation and the
  * certifier a non-degenerate cell grid. Offsets preserve the strict phase
  * ordering of the sector and stay inside the qualified aperture 135..999
  * and the row region bounds (+-2048 Q15). */

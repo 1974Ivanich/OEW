@@ -53,18 +53,26 @@ typedef struct {
 
 extern ADC_TypeDef host_adc1;
 extern ADC_TypeDef host_adc2;
+extern ADC_TypeDef host_adc3;
+extern ADC_TypeDef host_adc4;
 extern ADC_Common_TypeDef host_adc12_common;
+extern ADC_Common_TypeDef host_adc345_common;
 extern RCC_TypeDef host_rcc;
 extern DWT_Type host_dwt;
 
 #define ADC1 (&host_adc1)
 #define ADC2 (&host_adc2)
+#define ADC3 (&host_adc3)
+#define ADC4 (&host_adc4)
 #define ADC12_COMMON (&host_adc12_common)
+#define ADC345_COMMON (&host_adc345_common)
 #define RCC (&host_rcc)
 #define DWT (&host_dwt)
 
 #define RCC_AHB2ENR_ADC12EN (1u << 13)
+#define RCC_AHB2ENR_ADC345EN (1u << 14)
 #define RCC_AHB2RSTR_ADC12RST (1u << 13)
+#define RCC_AHB2RSTR_ADC345RST (1u << 14)
 
 #define ADC_CR_ADEN (1u << 0)
 #define ADC_CR_ADDIS (1u << 1)

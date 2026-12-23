@@ -30,7 +30,7 @@ BAUD = 115200
 TELEMETRY_RE = re.compile(
     r"^@FOC:t=(?P<t>\d+):run_id=(?P<run_id>[A-Za-z0-9_.\-]*):"
     r"map_id=(?P<map_id>[A-Za-z0-9_.\-]*):map_crc32=(?P<map_crc32>[0-9A-Fa-f]{8}):"
-    r"I1=(?P<i1>-?\d+):I2=(?P<i2>-?\d+):Ires=(?P<ires>-?\d+):"
+    r"IA=(?P<ia>-?\d+):IB=(?P<ib>-?\d+):IC=(?P<ic>-?\d+):IBUS=(?P<ibus>-?\d+):"
     r"Id=(?P<id>-?\d+):Iq=(?P<iq>-?\d+):"
     r"Id_ref=(?P<id_ref>-?\d+):Iq_ref=(?P<iq_ref>-?\d+):"
     r"VBUS=(?P<vbus>-?\d+):STATE=(?P<state>\d+):SPD=(?P<speed>-?\d+):"
@@ -67,9 +67,10 @@ class FOCControlGUI:
         self._poll_jobs_ms = 50
 
         # Telemetry data
-        self.tlm_i1 = 0
-        self.tlm_i2 = 0
-        self.tlm_in = 0
+        self.tlm_ia = 0
+        self.tlm_ib = 0
+        self.tlm_ic = 0
+        self.tlm_ibus = 0
         self.tlm_vbus = 0
         self.tlm_speed = 0
         self.tlm_theta = 0
@@ -154,29 +155,33 @@ class FOCControlGUI:
         grid = ttk.Frame(tlm)
         grid.pack(fill=tk.X)
 
-        ttk.Label(grid, text="I1 (mA):", font=("Consolas", 10)).grid(row=0, column=0, sticky=tk.W, padx=4)
-        self.lbl_i1 = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
-        self.lbl_i1.grid(row=0, column=1, sticky=tk.W, padx=4)
+        ttk.Label(grid, text="Ia (mA):", font=("Consolas", 10)).grid(row=0, column=0, sticky=tk.W, padx=4)
+        self.lbl_ia = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
+        self.lbl_ia.grid(row=0, column=1, sticky=tk.W, padx=4)
 
-        ttk.Label(grid, text="I2 (mA):", font=("Consolas", 10)).grid(row=0, column=2, sticky=tk.W, padx=4)
-        self.lbl_i2 = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
-        self.lbl_i2.grid(row=0, column=3, sticky=tk.W, padx=4)
+        ttk.Label(grid, text="Ib (mA):", font=("Consolas", 10)).grid(row=0, column=2, sticky=tk.W, padx=4)
+        self.lbl_ib = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
+        self.lbl_ib.grid(row=0, column=3, sticky=tk.W, padx=4)
 
         ttk.Label(grid, text="Vbus (V):", font=("Consolas", 10)).grid(row=0, column=4, sticky=tk.W, padx=4)
         self.lbl_vbus = ttk.Label(grid, text="0.0", font=("Consolas", 12, "bold"), foreground="#cc6600")
         self.lbl_vbus.grid(row=0, column=5, sticky=tk.W, padx=4)
 
-        ttk.Label(grid, text="IN (mA):", font=("Consolas", 10)).grid(row=0, column=6, sticky=tk.W, padx=4)
-        self.lbl_in = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
-        self.lbl_in.grid(row=0, column=7, sticky=tk.W, padx=4)
+        ttk.Label(grid, text="Ibus (mA):", font=("Consolas", 10)).grid(row=0, column=6, sticky=tk.W, padx=4)
+        self.lbl_ibus = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
+        self.lbl_ibus.grid(row=0, column=7, sticky=tk.W, padx=4)
 
-        ttk.Label(grid, text="Speed:", font=("Consolas", 10)).grid(row=1, column=0, sticky=tk.W, padx=4)
+        ttk.Label(grid, text="Ic (mA):", font=("Consolas", 10)).grid(row=1, column=0, sticky=tk.W, padx=4)
+        self.lbl_ic = ttk.Label(grid, text="0", font=("Consolas", 12, "bold"), foreground="#0066cc")
+        self.lbl_ic.grid(row=1, column=1, sticky=tk.W, padx=4)
+
+        ttk.Label(grid, text="Speed:", font=("Consolas", 10)).grid(row=1, column=2, sticky=tk.W, padx=4)
         self.lbl_speed = ttk.Label(grid, text="0 RPM", font=("Consolas", 12, "bold"), foreground="#009900")
-        self.lbl_speed.grid(row=1, column=1, sticky=tk.W, padx=4)
+        self.lbl_speed.grid(row=1, column=3, sticky=tk.W, padx=4)
 
-        ttk.Label(grid, text="Status:", font=("Consolas", 10)).grid(row=1, column=2, sticky=tk.W, padx=4)
+        ttk.Label(grid, text="Status:", font=("Consolas", 10)).grid(row=1, column=4, sticky=tk.W, padx=4)
         self.lbl_status = ttk.Label(grid, text="STOPPED", font=("Consolas", 12, "bold"), foreground="#ff0000")
-        self.lbl_status.grid(row=1, column=3, sticky=tk.W, padx=4, columnspan=2)
+        self.lbl_status.grid(row=1, column=5, sticky=tk.W, padx=4)
 
         ttk.Label(grid, text="Slip / f_e (Hz):", font=("Consolas", 10)).grid(row=1, column=6, sticky=tk.W, padx=4)
         self.lbl_slip = ttk.Label(grid, text="—", font=("Consolas", 12, "bold"), foreground="#7700aa")
@@ -427,9 +432,10 @@ class FOCControlGUI:
         self._schedule_gui_job(lambda l=line: self._log("received", f"  {l}\n"))
 
     def _update_telemetry(self, telemetry):
-        self.tlm_i1 = telemetry["i1"]
-        self.tlm_i2 = telemetry["i2"]
-        self.tlm_in = telemetry["ires"]
+        self.tlm_ia = telemetry["ia"]
+        self.tlm_ib = telemetry["ib"]
+        self.tlm_ic = telemetry["ic"]
+        self.tlm_ibus = telemetry["ibus"]
         self.tlm_vbus = telemetry["vbus"]
         self.tlm_speed = telemetry["speed"]
         self.tlm_theta = telemetry["theta"]
@@ -438,10 +444,11 @@ class FOCControlGUI:
         self.tlm_obs = telemetry["obs"]
         self.foc_active = bool(telemetry["run"])
 
-        self.lbl_i1.config(text=str(self.tlm_i1))
-        self.lbl_i2.config(text=str(self.tlm_i2))
+        self.lbl_ia.config(text=str(self.tlm_ia))
+        self.lbl_ib.config(text=str(self.tlm_ib))
+        self.lbl_ic.config(text=str(self.tlm_ic))
         vbus_v = self.tlm_vbus / 1000.0
-        self.lbl_in.config(text=str(self.tlm_in))
+        self.lbl_ibus.config(text=str(self.tlm_ibus))
         self.lbl_vbus.config(text=f"{vbus_v:.1f}")
         status_text = "RUNNING" if self.foc_active else "STOPPED"
         status_color = "#009900" if self.foc_active else "#ff0000"

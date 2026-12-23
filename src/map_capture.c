@@ -238,12 +238,14 @@ void MapCapture_OnAdcFrame(const AdcFrame *frame)
     }
     /* Preserve this precedence in both firmware and host tests. A shared
      * LIMIT_EXCEEDED status is intentionally paired with detail below. */
-    if (abs_exceeds(frame->idc1_ma, g_request.max_abs_shunt_ma)) {
+    if (abs_exceeds(frame->ia_ma, g_request.max_abs_shunt_ma)) {
         capture_terminal_frame(MAP_CAPTURE_FAULT_DETAIL_I1_LIMIT, frame);
         terminal_stop(MAP_CAPTURE_LIMIT_EXCEEDED, MAP_CAPTURE_FAULTED, true);
         return;
     }
-    if (abs_exceeds(frame->idc2_ma, g_request.max_abs_shunt_ma)) {
+    if (abs_exceeds(frame->ib_ma, g_request.max_abs_shunt_ma) ||
+        abs_exceeds(frame->ic_ma, g_request.max_abs_shunt_ma) ||
+        abs_exceeds(frame->ibus_ma, g_request.max_abs_shunt_ma)) {
         capture_terminal_frame(MAP_CAPTURE_FAULT_DETAIL_I2_LIMIT, frame);
         terminal_stop(MAP_CAPTURE_LIMIT_EXCEEDED, MAP_CAPTURE_FAULTED, true);
         return;
@@ -367,8 +369,10 @@ void MapCapture_GetStats(MapCaptureStats *out)
     out->periods_elapsed = g_periods_elapsed;
     out->terminal_raw_vbus = g_terminal_frame.raw_vbus;
     out->terminal_vbus_mv = g_terminal_frame.vbus_mv;
-    out->terminal_idc1_ma = g_terminal_frame.idc1_ma;
-    out->terminal_idc2_ma = g_terminal_frame.idc2_ma;
+    out->terminal_ia_ma = g_terminal_frame.ia_ma;
+    out->terminal_ib_ma = g_terminal_frame.ib_ma;
+    out->terminal_ic_ma = g_terminal_frame.ic_ma;
+    out->terminal_ibus_ma = g_terminal_frame.ibus_ma;
     out->terminal_adc_status = g_terminal_frame.status;
     out->terminal_tim1_sector = g_terminal_frame.tim1_sector;
     out->terminal_sample_window = g_terminal_frame.sample_window;

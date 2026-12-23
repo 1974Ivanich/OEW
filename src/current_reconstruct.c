@@ -94,11 +94,11 @@ bool Current_Reconstruct(const AdcFrame *frame, PhaseCurrents *out)
     entry = &g_map[frame->tim1_sector][frame->sample_window];
     if (!entry->valid || !entry_is_sane(entry)) return false;
 
-    pair_a = (int32_t)(((int64_t)entry->m00 * frame->idc1_ma +
-                        (int64_t)entry->m01 * frame->idc2_ma) /
+    pair_a = (int32_t)(((int64_t)entry->m00 * frame->ia_ma +
+                        (int64_t)entry->m01 * frame->ib_ma) /
                        CURRENT_RECON_COEFF_SCALE);
-    pair_b = (int32_t)(((int64_t)entry->m10 * frame->idc1_ma +
-                        (int64_t)entry->m11 * frame->idc2_ma) /
+    pair_b = (int32_t)(((int64_t)entry->m10 * frame->ia_ma +
+                        (int64_t)entry->m11 * frame->ib_ma) /
                        CURRENT_RECON_COEFF_SCALE);
 
     phase[0] = 0;
@@ -108,12 +108,10 @@ bool Current_Reconstruct(const AdcFrame *frame, PhaseCurrents *out)
     phase[entry->phase_b] = pair_b;
     phase[3u - entry->phase_a - entry->phase_b] = -pair_a - pair_b;
 
-    /* CT is intentionally not used to derive a phase current. Its gain, phase
-     * response and physical role require a separate diagnostic qualification. */
     out->iu_ma = phase[0];
     out->iv_ma = phase[1];
     out->iw_ma = phase[2];
-    out->ict_ma = frame->ict_ma;
+    out->ibus_ma = frame->ibus_ma;
     out->sector = frame->tim1_sector;
     out->sample_window = frame->sample_window;
     return true;

@@ -179,11 +179,7 @@ static bool adc_dispatch_fault(void) { return PROTECT_IsFault(); }
 static void adc_dispatch_stop(void) { FOC_Stop(); }
 static void adc_dispatch_run(const AdcFrame *frame) { FOC_RunFrame(frame); }
 
-void ADC1_2_IRQHandler(void) {
-#if OEW_BENCH_APERTURE
-    const bool adc2_jeos = (ADC2->ISR & ADC_ISR_JEOS) != 0u;
-#endif
-    const bool injected_event = ADC_InjectedIrq();
+static void adc_dispatch_common(bool injected_event) {
     const AdcDispatchOps ops = {
         adc_dispatch_capture_active,
         adc_dispatch_get_frame,
@@ -198,9 +194,25 @@ void ADC1_2_IRQHandler(void) {
         adc_dispatch_run
     };
     AdcDispatch_Handle(injected_event, &ops);
+}
+
+void ADC1_2_IRQHandler(void) {
+#if OEW_BENCH_APERTURE
+    const bool adc2_jeos = (ADC2->ISR & ADC_ISR_JEOS) != 0u;
+#endif
+    const bool injected_event = ADC_InjectedIrq();
+    adc_dispatch_common(injected_event);
 #if OEW_BENCH_APERTURE
     if (adc2_jeos) BenchApertureToggleAdcJeos();
 #endif
+}
+
+void ADC3_IRQHandler(void) {
+    adc_dispatch_common(ADC_Pair34Irq());
+}
+
+void ADC4_IRQHandler(void) {
+    adc_dispatch_common(ADC_Pair34Irq());
 }
 
 /* TIM6 1 kHz ISR — encoder read + V/f control loop.
@@ -263,14 +275,15 @@ void TIM6_DAC_IRQHandler(void) {
                 vflog_last_ms = sys_tick_ms;
                 UART_TrySendTelemetry(
                     "@VFLOG:t=%lu:target=%ld:meas=%ld:fe=%ld:fslip=%ld:vmag=%ld:theta=%lu:"
-                    "du=%ld:dv=%ld:dw=%ld:i1=%u:i2=%u:ires=%u:vbus=%u:"
+                    "du=%ld:dv=%ld:dw=%ld:ia=%u:ib=%u:ic=%u:ibus=%u:vbus=%u:"
                     "eangle=%u:espeed=%ld:eerr=%u:fault=%d:drp=%lu:sd1=%d:sd2=%d\r\n",
                     (unsigned long)sys_tick_ms,
                     (long)vfc.target_rpm, (long)vfc.measured_rpm, (long)vfc.f_e_hz,
                     (long)vfc.f_slip_hz, (long)vfc.voltage_mag, (unsigned long)vfc.theta_elec,
                     (long)vfc.duty_u, (long)vfc.duty_v, (long)vfc.duty_w,
-                    (unsigned)ADC_GetRawI1(), (unsigned)ADC_GetRawI2(),
-                    (unsigned)ADC_GetRawIres(), (unsigned)ADC_GetRawVbus(),
+                    (unsigned)ADC_GetRawIa(), (unsigned)ADC_GetRawIb(),
+                    (unsigned)ADC_GetRawIc(), (unsigned)ADC_GetRawIbus(),
+                    (unsigned)ADC_GetRawVbus(),
                     (unsigned)ENC_GetAngle14(), (long)ENC_GetSpeed_rpm(),
                     (unsigned)ENC_GetError(), (int)PROTECT_GetFaultReason(),
                     (unsigned long)UART_GetDroppedCount(),
@@ -280,9 +293,9 @@ void TIM6_DAC_IRQHandler(void) {
         {
             /* Advisory EI-диагностика: сэмпл 1 кГц, O(1), push безопасен в ISR. */
             EI_DiagSample diag_s;
-            diag_s.i1_ma = ADC_GetI1_mA();
-            diag_s.i2_ma = ADC_GetI2_mA();
-            diag_s.ires_ma = ADC_GetIres_mA();
+            diag_s.i1_ma = ADC_GetIa_mA();
+            diag_s.i2_ma = ADC_GetIb_mA();
+            diag_s.ires_ma = ADC_GetIc_mA();
             diag_s.id_ma = FOC_GetIdMeasured_mA();
             diag_s.iq_ma = FOC_GetIqMeasured_mA();
             diag_s.vbus_mv = ADC_GetVbus_mV();
@@ -519,8 +532,8 @@ static void cli_send_dbg_fmt(const char *fmt, ...)
     DBG_STR(text);
 }
 static uint32_t cli_tick_ms(void) { return sys_tick_ms; }
-static void cli_adc_raw(CLI_AdcRaw *out) { out->i1=ADC_GetRawI1(); out->i2=ADC_GetRawI2(); out->ires=ADC_GetRawIres(); out->vbus=ADC_GetRawVbus(); }
-static void cli_adc_offsets(CLI_AdcOffsets *out) { out->offset_i1=ADC_GetOffsetI1(); out->offset_i2=ADC_GetOffsetI2(); out->offset_ires=ADC_GetOffsetIres(); out->offset_vbus=ADC_GetOffsetVbus(); out->vbus_valid=ADC_VbusOffsetIsValid() ? 1u : 0u; }
+static void cli_adc_raw(CLI_AdcRaw *out) { out->ia=ADC_GetRawIa(); out->ib=ADC_GetRawIb(); out->ic=ADC_GetRawIc(); out->ibus=ADC_GetRawIbus(); out->vbus=ADC_GetRawVbus(); }
+static void cli_adc_offsets(CLI_AdcOffsets *out) { out->offset_ia=ADC_GetOffsetIa(); out->offset_ib=ADC_GetOffsetIb(); out->offset_ic=ADC_GetOffsetIc(); out->offset_ibus=ADC_GetOffsetIbus(); out->offset_vbus=ADC_GetOffsetVbus(); out->vbus_valid=ADC_VbusOffsetIsValid() ? 1u : 0u; }
 static int cli_adc_ci_window(uint32_t adc_channel, CLI_CiWindow *out)
 {
     ADC_CiWindow w;
@@ -535,8 +548,8 @@ static int cli_adc_ci_window(uint32_t adc_channel, CLI_CiWindow *out)
     }
     return rc;
 }
-static void cli_adc_irq_disable(void) { NVIC_DisableIRQ(ADC1_2_IRQn); }
-static void cli_adc_irq_enable(void) { NVIC_EnableIRQ(ADC1_2_IRQn); }
+static void cli_adc_irq_disable(void) { NVIC_DisableIRQ(ADC1_2_IRQn); NVIC_DisableIRQ(ADC3_IRQn); NVIC_DisableIRQ(ADC4_IRQn); }
+static void cli_adc_irq_enable(void) { NVIC_EnableIRQ(ADC1_2_IRQn); NVIC_EnableIRQ(ADC3_IRQn); NVIC_EnableIRQ(ADC4_IRQn); }
 static void cli_adc_diag(uint32_t out[14]) { out[0]=ADC2->SQR1; out[1]=ADC2->CFGR; out[2]=ADC2->SMPR1; out[3]=ADC2->JSQR; out[4]=ADC2->DIFSEL; out[5]=ADC2->CR; out[6]=ADC2->ISR; out[7]=ADC2->DR; out[8]=ADC2->JDR1; out[9]=ADC2->JDR2; out[10]=ADC2->JDR3; out[11]=ADC2->JDR4; out[12]=ADC1->CR; out[13]=ADC1->ISR; }
 
 static void cli_adc_counts(uint32_t out[4]) { out[0]=ADC_GetOvrCount(); out[1]=ADC_GetJeosCount(); out[2]=ADC_GetTimeoutCount(); out[3]=ADC_GetJqovfCount(); }
@@ -581,7 +594,7 @@ static int cli_mapcap_command(const char *line)
     if (strncmp(line,"mcarm=",6)==0) { unsigned int id; if(sscanf(line+6,"%u",&id)!=1) UART_SendStr("err: mcarm=<profile_id>\r\n> "); else { MapCaptureRequest r; if(!MapCaptureProfile_BuildRequest(id,++mapcap_next_id,&r)) UART_SendStr("@MC:ARM:BLOCKED:PROFILE\r\n> "); else { const uint32_t offsets_valid = ADC_OffsetsAreValid() ? 1u : 0u; const MapCaptureStatus arm_rc = MapCapture_Arm(&r); const char *inj_start_rc = (arm_rc == MAP_CAPTURE_OK) ? "0" : ((arm_rc == MAP_CAPTURE_ADC_ARM_FAILED) ? "-1" : "NA"); UART_SendTelemetry("@MC:ARM:cap=%lu:rc=%d:offsets_valid=%lu:inj_start_rc=%s\r\n> ",(unsigned long)r.capture_id,(int)arm_rc,(unsigned long)offsets_valid,inj_start_rc); } } return 1; }
 
     if (strcmp(line,"mapcap run")==0) { UART_SendTelemetry("@MC:RUN:rc=%d\r\n> ",(int)MapCapture_Run()); return 1; }
-    if (strcmp(line,"mapcap drain")==0) { MapCaptureRecord r; unsigned int n=0; while(MapCapture_ConsumeRecord(&r)) { UART_SendTelemetry("@MC:REC:cap=%lu:seq=%lu:raw_i1=%u:raw_i2=%u:raw_ct=%u:raw_vbus=%u:i1=%ld:i2=%ld:vbus=%ld:ccr1=%u,%u,%u:ccr8=%u,%u,%u:arr=%u:trig=%lu:status=%d:fault=%d\r\n",(unsigned long)r.capture_id,(unsigned long)r.frame.sequence,(unsigned)r.frame.raw_idc1,(unsigned)r.frame.raw_idc2,(unsigned)r.frame.raw_ct,(unsigned)r.frame.raw_vbus,(long)r.frame.idc1_ma,(long)r.frame.idc2_ma,(long)r.frame.vbus_mv,(unsigned)r.pwm.tim1_ccr[0],(unsigned)r.pwm.tim1_ccr[1],(unsigned)r.pwm.tim1_ccr[2],(unsigned)r.pwm.tim8_ccr[0],(unsigned)r.pwm.tim8_ccr[1],(unsigned)r.pwm.tim8_ccr[2],(unsigned)r.pwm.tim1_arr,(unsigned long)r.pwm.trigger_revision,(int)r.frame.status,(int)r.fault_reason); ++n; } UART_SendTelemetry("@MC:DRAIN:records=%u\r\n> ",n); return 1; }
+    if (strcmp(line,"mapcap drain")==0) { MapCaptureRecord r; unsigned int n=0; while(MapCapture_ConsumeRecord(&r)) { UART_SendTelemetry("@MC:REC:cap=%lu:seq=%lu:raw_ia=%u:raw_ib=%u:raw_ic=%u:raw_ibus=%u:raw_vbus=%u:ia=%ld:ib=%ld:ic=%ld:ibus=%ld:vbus=%ld:ccr1=%u,%u,%u:ccr8=%u,%u,%u:arr=%u:trig=%lu:status=%d:fault=%d\r\n",(unsigned long)r.capture_id,(unsigned long)r.frame.sequence,(unsigned)r.frame.raw_ia,(unsigned)r.frame.raw_ib,(unsigned)r.frame.raw_ic,(unsigned)r.frame.raw_ibus,(unsigned)r.frame.raw_vbus,(long)r.frame.ia_ma,(long)r.frame.ib_ma,(long)r.frame.ic_ma,(long)r.frame.ibus_ma,(long)r.frame.vbus_mv,(unsigned)r.pwm.tim1_ccr[0],(unsigned)r.pwm.tim1_ccr[1],(unsigned)r.pwm.tim1_ccr[2],(unsigned)r.pwm.tim8_ccr[0],(unsigned)r.pwm.tim8_ccr[1],(unsigned)r.pwm.tim8_ccr[2],(unsigned)r.pwm.tim1_arr,(unsigned long)r.pwm.trigger_revision,(int)r.frame.status,(int)r.fault_reason); ++n; } UART_SendTelemetry("@MC:DRAIN:records=%u\r\n> ",n); return 1; }
 #if OEW_MAP_L3
     if (strcmp(line,"mapcap identity")==0) {
         /* Диагностика identity-контракта (map_upload FAIL:COMMISSION):
@@ -674,7 +687,7 @@ static int cli_mapcap_command(const char *line)
     }
 #endif
     if (strcmp(line,"mapcap abort")==0) { UART_SendTelemetry("@MC:ABORT:rc=%d\r\n> ",(int)MapCapture_Abort()); return 1; }
-        if (strcmp(line,"mapcap status")==0) { MapCaptureStats st; MapCapture_GetStats(&st); UART_SendTelemetry("@MC:STATUS:state=%d:term=%d:cap=%lu:frames=%u:dropped=%u:periods=%u:avail=%u:detail=%d:raw_vbus=%u:vbus_mv=%ld:i1_ma=%ld:i2_ma=%ld:adc_status=%d:sector=%u:window=%u\r\n> ",(int)st.state,(int)st.terminal_status,(unsigned long)st.capture_id,(unsigned)st.accepted_frames,(unsigned)st.dropped_records,(unsigned)st.periods_elapsed,(unsigned)st.records_available,(int)st.fault_detail,(unsigned)st.terminal_raw_vbus,(long)st.terminal_vbus_mv,(long)st.terminal_idc1_ma,(long)st.terminal_idc2_ma,(int)st.terminal_adc_status,(unsigned)st.terminal_tim1_sector,(unsigned)st.terminal_sample_window); return 1; }
+        if (strcmp(line,"mapcap status")==0) { MapCaptureStats st; MapCapture_GetStats(&st); UART_SendTelemetry("@MC:STATUS:state=%d:term=%d:cap=%lu:frames=%u:dropped=%u:periods=%u:avail=%u:detail=%d:raw_vbus=%u:vbus_mv=%ld:ia_ma=%ld:ib_ma=%ld:ic_ma=%ld:ibus_ma=%ld:adc_status=%d:sector=%u:window=%u\r\n> ",(int)st.state,(int)st.terminal_status,(unsigned long)st.capture_id,(unsigned)st.accepted_frames,(unsigned)st.dropped_records,(unsigned)st.periods_elapsed,(unsigned)st.records_available,(int)st.fault_detail,(unsigned)st.terminal_raw_vbus,(long)st.terminal_vbus_mv,(long)st.terminal_ia_ma,(long)st.terminal_ib_ma,(long)st.terminal_ic_ma,(long)st.terminal_ibus_ma,(int)st.terminal_adc_status,(unsigned)st.terminal_tim1_sector,(unsigned)st.terminal_sample_window); return 1; }
 
 #else
     (void)line;
@@ -764,6 +777,10 @@ int main(void) {
     IWDG_Init();      /* дельта OEW: watchdog от зависания MCU */
     NVIC_SetPriority(ADC1_2_IRQn, 0);
     NVIC_EnableIRQ(ADC1_2_IRQn);
+    NVIC_SetPriority(ADC3_IRQn, 0);
+    NVIC_EnableIRQ(ADC3_IRQn);
+    NVIC_SetPriority(ADC4_IRQn, 0);
+    NVIC_EnableIRQ(ADC4_IRQn);
     print_help();
     UART_SendStr("> ");
     uint32_t last_telem_ms = 0;
@@ -887,7 +904,7 @@ int main(void) {
 
         if(cli_state.adc_stream_period_ms > 0 && (sys_tick_ms - cli_state.adc_stream_last_ms) >= cli_state.adc_stream_period_ms) {
             cli_state.adc_stream_last_ms = sys_tick_ms; ADC_StartConversion();
-            UART_SendTelemetry("@ADC:I1=%u:I2=%u:Ires=%u:VBUS=%u\r\n", ADC_GetRawI1(), ADC_GetRawI2(), ADC_GetRawIres(), ADC_GetRawVbus());
+            UART_SendTelemetry("@ADC:IA=%u:IB=%u:IC=%u:IBUS=%u:VBUS=%u\r\n", ADC_GetRawIa(), ADC_GetRawIb(), ADC_GetRawIc(), ADC_GetRawIbus(), ADC_GetRawVbus());
         }
         if(cli_state.adc_stream_period_ms == 0 && (sys_tick_ms - last_telem_ms) >= 100) {
             last_telem_ms = sys_tick_ms;
@@ -912,7 +929,7 @@ int main(void) {
                 UART_SendTelemetryChecked(
                     FOC_TELEMETRY_FMT,
                     (unsigned long)sys_tick_ms, cli_state.run_id,
-                    (unsigned long)CurrentMap_GetCrc32(), ADC_GetI1_mA(), ADC_GetI2_mA(), ADC_GetIres_mA(),
+                    (unsigned long)CurrentMap_GetCrc32(), ADC_GetIa_mA(), ADC_GetIb_mA(), ADC_GetIc_mA(), ADC_GetIbus_mA(),
                     FOC_GetIdMeasured_mA(), FOC_GetIqMeasured_mA(),
                     FOC_GetIdRef_mA(), FOC_GetIqRef_mA(), ADC_GetVbus_mV(),
                     (unsigned)FOC_GetState(), (long)FOC_GetMeasSpeedRPM(),

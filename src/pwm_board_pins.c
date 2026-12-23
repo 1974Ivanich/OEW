@@ -71,10 +71,11 @@ void PWM_BoardPins_Init(void)
     gpio_set_af(GPIOB, SD1_BKIN_PIN, 6u);  /* PB12 AF6: TIM1_BKIN / SD1 */
     gpio_set_af(GPIOD, SD2_BKIN_PIN, 4u);  /* PD2 AF4: TIM8_BKIN / SD2 */
 
-    /* ADC1/ADC2 board inputs. */
+    /* ADC1/ADC2/ADC3/ADC4 board inputs: PA0 (Ia), PA1 (Ib), PB13 (Ic), PB14 (Ibus), PC4 (VBUS). */
     gpio_set_analog(GPIOA, 0u);
     gpio_set_analog(GPIOA, 1u);
-    gpio_set_analog(GPIOA, 6u);
+    gpio_set_analog(GPIOB, 13u);
+    gpio_set_analog(GPIOB, 14u);
     gpio_set_analog(GPIOC, 4u);
 
     /* USART2 and encoder. */

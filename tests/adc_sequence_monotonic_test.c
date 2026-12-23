@@ -23,7 +23,10 @@ int main(void)
 {
     memset(&host_adc1, 0, sizeof(host_adc1));
     memset(&host_adc2, 0, sizeof(host_adc2));
+    memset(&host_adc3, 0, sizeof(host_adc3));
+    memset(&host_adc4, 0, sizeof(host_adc4));
     memset(&host_adc12_common, 0, sizeof(host_adc12_common));
+    memset(&host_adc345_common, 0, sizeof(host_adc345_common));
     memset(&host_rcc, 0, sizeof(host_rcc));
     memset(&host_dwt, 0, sizeof(host_dwt));
 
@@ -36,12 +39,15 @@ int main(void)
     ADC_GetLatestFrame(&f);
     uint32_t seq = f.sequence; /* после Init это 1 (NOT_ARMED). */
 
-    /* T4.1: Каждый successful injected publish увеличивает sequence на 1. */
+    /* T4.1: Каждый successful 2-pair injected publish увеличивает sequence на 1. */
     for (int i = 0; i < 100; i++) {
         host_adc1.ISR = ADC_ISR_JEOS;
         host_adc2.ISR = ADC_ISR_JEOS;
-        host_adc1.JDR1 = 2041; host_adc2.JDR1 = 2073;
-        host_adc2.JDR2 = 0; host_adc2.JDR3 = 600;
+        host_adc3.ISR = ADC_ISR_JEOS;
+        host_adc4.ISR = ADC_ISR_JEOS;
+        host_adc1.JDR1 = 2041; host_adc2.JDR1 = 2073; host_adc2.JDR2 = 600;
+        host_adc3.JDR1 = 2048; host_adc4.JDR1 = 2050;
+        assert(!ADC_Pair34Irq());
         assert(ADC_InjectedIrq());
         ADC_GetLatestFrame(&f);
         assert(f.sequence == seq + 1);
@@ -69,8 +75,11 @@ int main(void)
     /* T4.4: Последняя проверка — sequence строго +1 от начальной. */
     host_adc1.ISR = ADC_ISR_JEOS;
     host_adc2.ISR = ADC_ISR_JEOS;
-    host_adc1.JDR1 = 2041; host_adc2.JDR1 = 2073;
-    host_adc2.JDR2 = 0; host_adc2.JDR3 = 600;
+    host_adc3.ISR = ADC_ISR_JEOS;
+    host_adc4.ISR = ADC_ISR_JEOS;
+    host_adc1.JDR1 = 2041; host_adc2.JDR1 = 2073; host_adc2.JDR2 = 600;
+    host_adc3.JDR1 = 2048; host_adc4.JDR1 = 2050;
+    assert(!ADC_Pair34Irq());
     assert(ADC_InjectedIrq());
     ADC_GetLatestFrame(&f);
     assert(f.sequence == seq + 1);
