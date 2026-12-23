@@ -489,8 +489,11 @@ bool ADC_Pair34Irq(void)
         return true;
     }
 
-    if (pair34_ready != 0u) {
-        /* Pair 2 completed a new trigger before Pair 1 finished the previous one. */
+    if (pair34_ready != 0u ||
+        (jeos3 != 0u && adc3_ready != 0u) ||
+        (jeos4 != 0u && adc4_ready != 0u)) {
+        /* Pair 2 completed a new trigger before the previous pair finished
+         * (or a single ADC fired JEOS twice without its partner). */
         ADC3->ISR = jeos3;
         ADC4->ISR = jeos4;
         adc_reset_staging();
