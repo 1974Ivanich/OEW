@@ -130,9 +130,10 @@ def test_foc_regex_matches_production_telemetry_and_ires_field():
         "набор групп регекспа и полей формата прошивки разошлись: "
         f"только в регекспе {sorted(set(match.groupdict()) - expected)}, "
         f"только в формате {sorted(expected - set(match.groupdict()))}")
-    assert match.group("i1") == "-7"
-    assert match.group("i2") == "-7"
-    assert match.group("ires") == "-7"
+    assert match.group("ia") == "-7"
+    assert match.group("ib") == "-7"
+    assert match.group("ic") == "-7"
+    assert match.group("ibus") == "-7"
     assert match.group("run") == "1"
     assert match.group("slip_hz") == "-7"
     assert match.group("obs") == "-7"
@@ -145,9 +146,10 @@ def test_foc_state_changes_only_after_actual_telemetry_confirmation():
     gui._log = lambda *_args, **_kwargs: None
     gui._scan_btn_state = lambda: None
     gui._schedule_gui_job = lambda callback: callback()
-    gui.lbl_i1 = _Widget()
-    gui.lbl_i2 = _Widget()
-    gui.lbl_in = _Widget()
+    gui.lbl_ia = _Widget()
+    gui.lbl_ib = _Widget()
+    gui.lbl_ic = _Widget()
+    gui.lbl_ibus = _Widget()
     gui.lbl_vbus = _Widget()
     gui.lbl_status = _Widget()
     gui.lbl_slip = _Widget()
@@ -252,9 +254,10 @@ def test_foc_start_fail_rc_is_signed_no_false_success_and_repair():
     gui.foc_active = False
     gui._schedule_gui_job = lambda callback: callback()
     gui._scan_btn_state = lambda: None
-    gui.lbl_i1 = _Widget()
-    gui.lbl_i2 = _Widget()
-    gui.lbl_in = _Widget()
+    gui.lbl_ia = _Widget()
+    gui.lbl_ib = _Widget()
+    gui.lbl_ic = _Widget()
+    gui.lbl_ibus = _Widget()
     gui.lbl_vbus = _Widget()
     gui.lbl_status = _Widget()
     gui.lbl_slip = _Widget()
