@@ -122,4 +122,11 @@ int  PWM_AlignApertureStart(uint16_t arr);
 int  PWM_AlignApertureSetVector(uint16_t tim1_ccr[3], uint16_t tim8_ccr[3]);
 void PWM_AlignApertureStop(void);
 
+/* Direct 4-channel control path (no 2-shunt reconstruction map context):
+ * enforces PROTECT fault, clock, injected ADC arming and direct-SD hardware
+ * interlock, starting timers with all phases Hi-Z (CCER = 0) until the caller
+ * applies an explicit vector via PWM_SetPhaseOutputs(). */
+int  PWM_EnableDirect(void);
+void PWM_SetPhaseOutputs(int16_t mu, int16_t mv, int16_t mw, uint8_t phase_mask);
+
 #endif /* PWM_H */

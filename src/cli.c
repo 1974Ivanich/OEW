@@ -252,11 +252,13 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         if (ops->fault_is_active()) ops->send_dbg("FAULT! send 'f' to clear\r\n> ");
         else {
             int rc;
+            if (ops->bldc6_stop != 0) ops->bldc6_stop();
             ops->vf_stop(); rc = ops->foc_start();
             if (rc == 0) ops->send_dbg("FOC started\r\n> ");
             else ops->send_telem("@FOC:START:FAIL:rc=%d (0=OK -1=clock/fault -2=map_unverified -3=calib -4=arm -5=pwm_enable -6=params_out_of_range)\r\n> ", rc);
         }
     } else if (line[0] == '0' && line[1] == '\0') {
+        if (ops->bldc6_stop != 0) ops->bldc6_stop();
         ops->foc_stop(); ops->send_dbg("FOC stopped\r\n> ");
     } else if (strcmp(line, "breakdiag") == 0) {
         BreakDiagnostics d;
@@ -287,7 +289,8 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         if (ops->swo_test != 0) ops->swo_test(ops->tick_ms());
         send_text(ops, "SWO test sent\r\n> ");
     } else if (line[0] == 'f' && line[1] == '\0') {
-        if (ops->foc_is_running() || ops->vf_is_running()) {
+        if (ops->foc_is_running() || ops->vf_is_running() ||
+            (ops->bldc6_is_running != 0 && ops->bldc6_is_running())) {
             send_fault_status(ops, 2);
             ops->send_dbg("err: stop FOC/Vf first\r\n> ");
         } else {
@@ -481,7 +484,7 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         if (a1 == 0) { ops->vf_stop(); state->vflog_period_ms=0u; ops->trig_low(); send_text(ops,"V/f stopped\r\n> "); }
         else if (a1 < -5000 || a1 > 5000) send_text(ops,"err: rpm range -5000..+5000\r\n> ");
         else if (ops->fault_is_active()) send_text(ops,"FAULT! send 'f' to clear\r\n> ");
-        else { int rc; uint32_t tick; ops->foc_stop(); ops->trig_high(); tick=ops->tick_ms(); rc=ops->vf_start(a1); if(rc != 0) { ops->send_telem("V/f blocked: rc=%d (sample context unverified)\r\n> ",rc); state->vflog_period_ms=0u; ops->trig_low(); return 1; } if(state->vflog_period_ms==0u) state->vflog_period_ms=CLI_VFLOG_DEFAULT_PERIOD_MS; state->vflog_last_ms=ops->tick_ms(); ops->send_telem("V/f started: %d rpm\r\n@TRIG:tick=%lu\r\n> ",a1,(unsigned long)tick); }
+        else { int rc; uint32_t tick; if (ops->bldc6_stop != 0) ops->bldc6_stop(); ops->foc_stop(); ops->trig_high(); tick=ops->tick_ms(); rc=ops->vf_start(a1); if(rc != 0) { ops->send_telem("V/f blocked: rc=%d (sample context unverified)\r\n> ",rc); state->vflog_period_ms=0u; ops->trig_low(); return 1; } if(state->vflog_period_ms==0u) state->vflog_period_ms=CLI_VFLOG_DEFAULT_PERIOD_MS; state->vflog_last_ms=ops->tick_ms(); ops->send_telem("V/f started: %d rpm\r\n@TRIG:tick=%lu\r\n> ",a1,(unsigned long)tick); }
     } else if (sscanf(line, "vflog=%u", &u1) == 1) {
         if(u1==0u) { state->vflog_period_ms=0u; send_text(ops,"vflog stopped\r\n> "); }
         else if(u1>=10u && u1<=1000u) { state->vflog_period_ms=u1; state->vflog_last_ms=ops->tick_ms(); ops->send_telem("vflog started: %u ms\r\n> ",u1); }
@@ -492,6 +495,52 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         CLI_EncoderStatus e; ops->encoder_status(&e); ops->send_telem("@ENC:angle=%u:speed=%ld:period_us=%lu:pulse_us=%lu:err=%u:bad=%lu\r\n> ",(unsigned)e.angle,(long)e.speed,(unsigned long)e.period,(unsigned long)e.pulse,(unsigned)e.error,(unsigned long)e.bad);
     } else if (sscanf(line,"vfk=%d,%d",&a1,&a2)==2) {
         CLI_VfStatus v; ops->vf_set_params(a1,a2); ops->vf_status(&v); ops->send_telem("V/f params: boost=%ld%% rated=%ldHz\r\n> ",(long)v.boost,(long)v.rated);
+    } else if (strcmp(line, "b6?") == 0 && ops->bldc6_status != 0) {
+        CLI_Bldc6Status s;
+        ops->bldc6_status(&s);
+        ops->send_telem("@BLDC6:RUN=%u:MODE=%u:STATE=%u:SEC=%u:MASK=%u:DIR=%d:DUTY=%u/%u:FE=%ld/%ld:ILIM=%ld:IPK=%ld:FAIL=%u\r\n> ",
+                        (unsigned)s.running, (unsigned)s.mode, (unsigned)s.state,
+                        (unsigned)s.sector, (unsigned)s.phase_mask, (int)s.direction,
+                        (unsigned)s.eff_duty_permille, (unsigned)s.target_duty_permille,
+                        (long)s.cur_fe_hz, (long)s.target_fe_hz,
+                        (long)s.i_limit_ma, (long)s.i_peak_ma, (unsigned)s.fail_reason);
+    } else if (strcmp(line, "b6 stop") == 0 && ops->bldc6_stop != 0) {
+        ops->bldc6_stop();
+        ops->send_telem("@BLDC6:STOPPED\r\n> ");
+    } else if (sscanf(line, "b6 ol %d %d", &a1, &a2) == 2 && ops->bldc6_start_ol != 0) {
+        if (ops->fault_is_active()) send_text(ops, "FAULT! send 'f' to clear\r\n> ");
+        else if (a2 <= 0 || a2 > 50) send_text(ops, "err: duty_pct 1..50\r\n> ");
+        else {
+            int rc;
+            ops->foc_stop(); ops->vf_stop();
+            rc = ops->bldc6_start_ol(a1, (uint16_t)(a2 * 10));
+            if (rc == 0) ops->send_telem("@BLDC6:START:OK:mode=OL:fe=%d:duty=%d%%\r\n> ", a1, a2);
+            else ops->send_telem("@BLDC6:START:FAIL:rc=%d\r\n> ", rc);
+        }
+    } else if (sscanf(line, "b6 enc %d", &a1) == 1 && ops->bldc6_start_enc != 0) {
+        if (ops->fault_is_active()) send_text(ops, "FAULT! send 'f' to clear\r\n> ");
+        else if (a1 <= 0 || a1 > 50) send_text(ops, "err: duty_pct 1..50\r\n> ");
+        else {
+            int rc;
+            ops->foc_stop(); ops->vf_stop();
+            rc = ops->bldc6_start_enc((uint16_t)(a1 * 10));
+            if (rc == 0) ops->send_telem("@BLDC6:START:OK:mode=ENC:duty=%d%%\r\n> ", a1);
+            else ops->send_telem("@BLDC6:START:FAIL:rc=%d\r\n> ", rc);
+        }
+    } else if (sscanf(line, "b6 d %d", &a1) == 1 && ops->bldc6_set_duty != 0) {
+        if (a1 < 0 || a1 > 50 || ops->bldc6_set_duty((uint16_t)(a1 * 10)) != 0)
+            send_text(ops, "err: duty out of range\r\n> ");
+        else ops->send_telem("@BLDC6:DUTY:OK:%d%%\r\n> ", a1);
+    } else if (sscanf(line, "b6 f %d", &a1) == 1 && ops->bldc6_set_fe != 0) {
+        if (ops->bldc6_set_fe(a1) != 0) send_text(ops, "err: fe out of range\r\n> ");
+        else ops->send_telem("@BLDC6:FE:OK:%dHz\r\n> ", a1);
+    } else if (sscanf(line, "b6 ilim %d", &a1) == 1 && ops->bldc6_set_ilim != 0) {
+        if (ops->bldc6_set_ilim(a1) != 0) send_text(ops, "err: ilim 500..20000 mA\r\n> ");
+        else ops->send_telem("@BLDC6:ILIM:OK:%dmA\r\n> ", a1);
+    } else if (sscanf(line, "b6 dir %d", &a1) == 1 && ops->bldc6_set_dir != 0) {
+        if ((a1 != 1 && a1 != -1) || ops->bldc6_set_dir((int8_t)a1) != 0)
+            send_text(ops, "err: dir must be 1 or -1 while stopped\r\n> ");
+        else ops->send_telem("@BLDC6:DIR:OK:%d\r\n> ", a1);
     } else { send_text(ops, "unknown\r\n> "); return 0; }
     return 1;
 }

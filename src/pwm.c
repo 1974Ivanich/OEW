@@ -380,6 +380,64 @@ int PWM_Enable(void)
     return PWM_ENABLE_OK;
 }
 
+int PWM_EnableDirect(void)
+{
+    const uint16_t mid = (uint16_t)((pwm_arr + 1u) / 2u);
+    const int rc = pwm_common_arm_preconditions(false, true);
+    if (rc != PWM_ENABLE_OK) {
+        return rc;
+    }
+    TIM1->CCR1 = mid; TIM1->CCR2 = mid; TIM1->CCR3 = mid;
+    TIM8->CCR1 = mid; TIM8->CCR2 = mid; TIM8->CCR3 = mid;
+    TIM1->CCER = 0u;
+    TIM8->CCER = 0u;
+    TIM1->BDTR |= TIM_BDTR_MOE;
+    TIM8->BDTR |= TIM_BDTR_MOE;
+    TIM1->CNT = 0u;
+    TIM8->CNT = 0u;
+    TIM8->CR1 |= TIM_CR1_CEN;
+    TIM1->CR1 |= TIM_CR1_CEN;
+    __DSB();
+    return PWM_ENABLE_OK;
+}
+
+void PWM_SetPhaseOutputs(int16_t mu, int16_t mv, int16_t mw, uint8_t phase_mask)
+{
+    uint32_t ccer = 0u;
+    const uint16_t mid = (uint16_t)((pwm_arr + 1u) / 2u);
+
+    if ((phase_mask & 0x01u) != 0u) {
+        const uint16_t ccr = mod_to_ccr(mu);
+        TIM1->CCR1 = ccr;
+        TIM8->CCR1 = ccr;
+        ccer |= TIM_CCER_CC1E | TIM_CCER_CC1NE;
+    } else {
+        TIM1->CCR1 = mid;
+        TIM8->CCR1 = mid;
+    }
+    if ((phase_mask & 0x02u) != 0u) {
+        const uint16_t ccr = mod_to_ccr(mv);
+        TIM1->CCR2 = ccr;
+        TIM8->CCR2 = ccr;
+        ccer |= TIM_CCER_CC2E | TIM_CCER_CC2NE;
+    } else {
+        TIM1->CCR2 = mid;
+        TIM8->CCR2 = mid;
+    }
+    if ((phase_mask & 0x04u) != 0u) {
+        const uint16_t ccr = mod_to_ccr(mw);
+        TIM1->CCR3 = ccr;
+        TIM8->CCR3 = ccr;
+        ccer |= TIM_CCER_CC3E | TIM_CCER_CC3NE;
+    } else {
+        TIM1->CCR3 = mid;
+        TIM8->CCR3 = mid;
+    }
+    TIM1->CCER = ccer;
+    TIM8->CCER = ccer;
+    __DMB();
+}
+
 int PWM_EnableAutotune(void)
 {
     /* Autotune (ch/pairs/oew/iv/rr/noload) меряет ток РЕГУЛЯРНОЙ конверсией

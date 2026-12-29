@@ -53,6 +53,12 @@ typedef struct {
     int32_t target, measured, fe, slip, vmag, boost, rated;
 } CLI_VfStatus;
 typedef struct {
+    uint8_t  running, mode, state, sector, phase_mask, fail_reason;
+    int8_t   direction;
+    uint16_t target_duty_permille, eff_duty_permille;
+    int32_t  target_fe_hz, cur_fe_hz, i_limit_ma, i_peak_ma;
+} CLI_Bldc6Status;
+typedef struct {
     int32_t rs, ls, rr, lm, tr, ke, pairs, inertia;
     uint32_t measured_mask;
 } CLI_MotorParams;
@@ -164,6 +170,17 @@ typedef struct {
 
     /* Commissioning-only operations return nonzero if they formatted output. */
     int (*mapcap_command)(const char *line);
+
+    /* Optional 6-step BLDC control hooks (zero = unsupported). */
+    int  (*bldc6_start_ol)(int32_t fe_hz, uint16_t duty_permille);
+    int  (*bldc6_start_enc)(uint16_t duty_permille);
+    void (*bldc6_stop)(void);
+    int  (*bldc6_is_running)(void);
+    int  (*bldc6_set_duty)(uint16_t duty_permille);
+    int  (*bldc6_set_fe)(int32_t fe_hz);
+    int  (*bldc6_set_ilim)(int32_t limit_ma);
+    int  (*bldc6_set_dir)(int8_t dir);
+    void (*bldc6_status)(CLI_Bldc6Status *out);
 } CLI_Ops;
 
 typedef struct {

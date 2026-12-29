@@ -31,6 +31,7 @@
 #define OEW_BENCH_APERTURE 0
 #endif
 #include "adc.h"
+#include "bldc_6step.h"
 #include "foc.h"
 #include "protect.h"
 #include "autotune.h"
@@ -149,6 +150,7 @@ void TIM1_BRK_TIM15_IRQHandler(void) {
         /* Keep software control and commissioning capture state terminally
          * consistent with the already asynchronous hardware MOE shutdown. */
         FOC_Stop();
+        BLDC6_Stop();
         MapCapturePort_OnProtectionLatched();
     }
 }
@@ -163,6 +165,7 @@ void TIM8_BRK_IRQHandler(void) {
         /* Keep software control and commissioning capture state terminally
          * consistent with the already asynchronous hardware MOE shutdown. */
         FOC_Stop();
+        BLDC6_Stop();
         MapCapturePort_OnProtectionLatched();
     }
 }
@@ -171,13 +174,19 @@ static bool adc_dispatch_capture_active(void) { return MapCapture_IsActive(); }
 static bool adc_dispatch_get_frame(AdcFrame *frame) { return ADC_GetLatestFrame(frame); }
 static void adc_dispatch_capture_frame(const AdcFrame *frame) { MapCapture_OnAdcFrame(frame); }
 static void adc_dispatch_capture_missing(void) { MapCapture_OnAdcFrame(0); }
-static bool adc_dispatch_foc_running(void) { return FOC_IsRunning(); }
+static bool adc_dispatch_foc_running(void) { return FOC_IsRunning() || BLDC6_IsRunning(); }
 static bool adc_dispatch_timer_enabled(void) { return (TIM1->CR1 & TIM_CR1_CEN) != 0u; }
 static void adc_dispatch_latch_copy_failure(void) { PROTECT_LatchFrameCopyFailure(); }
 static void adc_dispatch_protect_frame(const AdcFrame *frame) { PROTECT_CheckFrame(frame); }
 static bool adc_dispatch_fault(void) { return PROTECT_IsFault(); }
-static void adc_dispatch_stop(void) { FOC_Stop(); }
-static void adc_dispatch_run(const AdcFrame *frame) { FOC_RunFrame(frame); }
+static void adc_dispatch_stop(void) { FOC_Stop(); BLDC6_Stop(); }
+static void adc_dispatch_run(const AdcFrame *frame) {
+    if (BLDC6_IsRunning()) {
+        BLDC6_RunFrame(frame);
+    } else {
+        FOC_RunFrame(frame);
+    }
+}
 
 static void adc_dispatch_common(bool injected_event) {
     const AdcDispatchOps ops = {
@@ -567,6 +576,17 @@ static void cli_dbg_regs(uint32_t out[13]) { out[0]=ADC1->CR; out[1]=ADC2->CR; o
 static uint32_t cli_pwm_deadtime_reg(void) { return TIM1->BDTR & 0xFFu; }
 static void cli_foc_current(int32_t id, int32_t iq) { FOC_SetIdRef(id); FOC_SetIqRef(iq); }
 static void cli_vf_status(CLI_VfStatus *out) { out->target=VFC_GetTarget(); out->measured=VFC_GetSpeed(); out->fe=vfc.f_e_hz; out->slip=vfc.f_slip_hz; out->vmag=vfc.voltage_mag; out->boost=vfc.v_boost_pct; out->rated=vfc.rated_freq_hz; }
+static void cli_bldc6_status(CLI_Bldc6Status *out) {
+    Bldc6Status s;
+    BLDC6_GetStatus(&s);
+    out->running = s.running; out->mode = s.mode; out->state = s.state;
+    out->sector = s.sector; out->phase_mask = s.phase_mask; out->fail_reason = s.fail_reason;
+    out->direction = s.direction;
+    out->target_duty_permille = s.target_duty_permille;
+    out->eff_duty_permille = s.eff_duty_permille;
+    out->target_fe_hz = s.target_fe_hz; out->cur_fe_hz = s.cur_fe_hz;
+    out->i_limit_ma = s.i_limit_ma; out->i_peak_ma = s.i_peak_ma;
+}
 static void cli_encoder_status(CLI_EncoderStatus *out) { out->angle=ENC_GetAngle14(); out->speed=ENC_GetSpeed_rpm(); out->period=ENC_GetPeriod_us(); out->pulse=ENC_GetPulseWidth_us(); out->error=ENC_GetError(); out->bad=ENC_GetBadCount(); }
 static int8_t cli_autotune_run(CLI_AutotuneKind kind) {
     switch(kind) {
@@ -755,6 +775,7 @@ int main(void) {
     UART_SendStr("Autotune OK\r\n");
     ENC_Init();      UART_SendStr("Encoder OK\r\n");
     VFC_Init();      UART_SendStr("V/f Ctrl OK\r\n");
+    BLDC6_Init();    UART_SendStr("BLDC 6-step OK\r\n");
     if(MapCapturePort_Init()) UART_SendStr("MapCapture port OK\r\n");
     else UART_SendStr("MapCapture port FAIL\r\n");
     /* Direct-SD break IRQ terminal stop outranks TIM6/foreground. */
@@ -862,7 +883,16 @@ int main(void) {
         .autotune_last_pi = Autotune_GetLastPI,
         .motor_get = cli_motor_get,
         .motor_set = cli_motor_set,
-        .mapcap_command = cli_mapcap_command
+        .mapcap_command = cli_mapcap_command,
+        .bldc6_start_ol = BLDC6_StartOpenLoop,
+        .bldc6_start_enc = BLDC6_StartEncoder,
+        .bldc6_stop = BLDC6_Stop,
+        .bldc6_is_running = BLDC6_IsRunning,
+        .bldc6_set_duty = BLDC6_SetDutyPermille,
+        .bldc6_set_fe = BLDC6_SetOpenLoopFeHz,
+        .bldc6_set_ilim = BLDC6_SetCurrentLimitMa,
+        .bldc6_set_dir = BLDC6_SetDirection,
+        .bldc6_status = cli_bldc6_status
     };
     while(1) {
         {
@@ -914,6 +944,16 @@ int main(void) {
                     (long)vfc.f_e_hz, (long)vfc.f_slip_hz, (long)vfc.voltage_mag,
                     (unsigned)(PWM_EmStop1IsHigh() ? 1u : 0u),
                     (unsigned)(PWM_EmStop2IsHigh() ? 1u : 0u));
+            } else if(BLDC6_IsRunning()) {
+                Bldc6Status b6s;
+                BLDC6_GetStatus(&b6s);
+                UART_SendTelemetry("@BLDC6:SEC=%u:MASK=%u:DUTY=%u/%u:FE=%ld:IA=%ld:IB=%ld:IC=%ld:IBUS=%ld:VBUS=%ld:RPM=%ld\r\n",
+                    (unsigned)b6s.sector, (unsigned)b6s.phase_mask,
+                    (unsigned)b6s.eff_duty_permille, (unsigned)b6s.target_duty_permille,
+                    (long)b6s.cur_fe_hz,
+                    (long)ADC_GetIa_mA(), (long)ADC_GetIb_mA(), (long)ADC_GetIc_mA(),
+                    (long)ADC_GetIbus_mA(), (long)ADC_GetVbus_mV(),
+                    (long)ENC_GetSpeed_rpm());
             } else {
                 AdcFrame telem_frame = {0};
                 (void)ADC_GetLatestFrame(&telem_frame);

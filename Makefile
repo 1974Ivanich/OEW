@@ -50,6 +50,7 @@ $(SRC_DIR)/ei_diag.c \
 $(SRC_DIR)/run_monitor.c \
 $(SRC_DIR)/encoder.c \
 $(SRC_DIR)/vf_control.c \
+$(SRC_DIR)/bldc_6step.c \
 $(SRC_DIR)/swo.c \
 $(SRC_DIR)/control_isr.c \
 $(SRC_DIR)/current_reconstruct.c \
@@ -309,7 +310,7 @@ spec-check:
 
 test-hosted: tests/map_wire_protocol_test.exe
 
-test-hosted: tests/autotune_params_layout_test.exe tests/autotune_math_test.exe tests/rl_ident_test.exe tests/ei_diag_test.exe tests/run_monitor_test.exe tests/vf_start_test.exe tests/observer_pll_fw_test.exe tests/uart_test.exe tests/telemetry_budget_test.exe tests/encoder_test.exe tests/cli_test.exe tests/foc_test_hosted.exe tests/vf_test_hosted.exe tests/cordic_mod_test.exe tests/vm_test_hosted.exe tests/control_isr_test.exe tests/foc_handoff_gate_test.exe tests/foc_run_policy_test.exe tests/foc_slip_policy_test.exe tests/adc_frame_host_test.exe tests/adc_sample_time_test.exe tests/adc_vbus_scale_test.exe tests/adc_ci_window_test.exe tests/current_reconstruct_test.exe tests/pwm_hs1_test.exe tests/pwm_sd_monitor_test.exe tests/bench_aperture_test.exe tests/pwm_align_test.exe tests/pwm_break_init_test.exe tests/foc_start_gate_test.exe tests/protect_frame_host_test.exe tests/current_map_selector_test.exe tests/map_capture_test.exe tests/map_capture_port_test.exe tests/m_opt_0_nohv_test.exe tests/map_capture_board_profile_test.exe tests/break_diagnostics_test.exe tests/sd_interlock_test.exe tests/sd_latch_test.exe tests/sd_no_self_rearm_test.exe tests/map_builder_test.exe tests/map_measurement_accumulator_test.exe tests/map_solver_certifier_test.exe tests/adc_isr_flow_test.exe tests/map_candidate_commissioning_test.exe tests/map_artifact_decode_test.exe tests/map_artifact_golden_test.exe tests/adc_regular_injected_guard_test.exe tests/adc_sequence_monotonic_test.exe tests/adc_wait_timeout_test.exe
+test-hosted: tests/autotune_params_layout_test.exe tests/autotune_math_test.exe tests/rl_ident_test.exe tests/ei_diag_test.exe tests/run_monitor_test.exe tests/vf_start_test.exe tests/observer_pll_fw_test.exe tests/uart_test.exe tests/telemetry_budget_test.exe tests/encoder_test.exe tests/cli_test.exe tests/foc_test_hosted.exe tests/vf_test_hosted.exe tests/cordic_mod_test.exe tests/vm_test_hosted.exe tests/control_isr_test.exe tests/foc_handoff_gate_test.exe tests/foc_run_policy_test.exe tests/foc_slip_policy_test.exe tests/adc_frame_host_test.exe tests/adc_sample_time_test.exe tests/adc_vbus_scale_test.exe tests/adc_ci_window_test.exe tests/current_reconstruct_test.exe tests/pwm_hs1_test.exe tests/pwm_sd_monitor_test.exe tests/bench_aperture_test.exe tests/pwm_align_test.exe tests/pwm_break_init_test.exe tests/foc_start_gate_test.exe tests/protect_frame_host_test.exe tests/current_map_selector_test.exe tests/map_capture_test.exe tests/map_capture_port_test.exe tests/m_opt_0_nohv_test.exe tests/map_capture_board_profile_test.exe tests/break_diagnostics_test.exe tests/sd_interlock_test.exe tests/sd_latch_test.exe tests/sd_no_self_rearm_test.exe tests/map_builder_test.exe tests/map_measurement_accumulator_test.exe tests/map_solver_certifier_test.exe tests/adc_isr_flow_test.exe tests/map_candidate_commissioning_test.exe tests/map_artifact_decode_test.exe tests/map_artifact_golden_test.exe tests/adc_regular_injected_guard_test.exe tests/adc_sequence_monotonic_test.exe tests/adc_wait_timeout_test.exe tests/bldc_6step_test.exe
 
 	@echo "--- Auto-Tune math (hosted) ---"; ./tests/autotune_math_test.exe
 	@echo "--- RL ident (hosted) ---"; ./tests/rl_ident_test.exe
@@ -362,6 +363,7 @@ test-hosted: tests/autotune_params_layout_test.exe tests/autotune_math_test.exe 
 	@echo "--- ADC sequence monotonic (hosted) ---"; ./tests/adc_sequence_monotonic_test.exe
 	@echo "--- ADC ожидания: таймаут, а не «успех» (hosted) ---"; ./tests/adc_wait_timeout_test.exe
 	@echo "--- MapWire protocol (hosted) ---"; ./tests/map_wire_protocol_test.exe
+	@echo "--- BLDC 6-step (hosted) ---"; ./tests/bldc_6step_test.exe
 
 # test-py: python3 может быть Windows App-Execution-Alias (Microsoft Store),
 # который падает с '-m' при запуске из make-контекста -> предпочитаем
@@ -395,6 +397,9 @@ test-qemu: tests/foc_test_qemu.elf tests/vf_test_qemu.elf
 
 tests/foc_test_hosted.exe: tests/foc_math_test.c
 	$(HOSTED_GCC) $(MOCK_INC) -I src tests/foc_math_test.c $(TEST_COMMON) tests/mocks/vfc_stub.c -lm -o $@
+
+tests/bldc_6step_test.exe: tests/bldc_6step_test.c src/bldc_6step.c src/bldc_6step.h
+	$(HOSTED_GCC) -std=c99 -Wall -Wextra -Werror -I src tests/bldc_6step_test.c src/bldc_6step.c -o $@
 
 tests/vf_test_hosted.exe: tests/vf_control_test.c
 	$(HOSTED_GCC) $(MOCK_INC) -I src tests/vf_control_test.c tests/mocks/mock_cordic.c tests/mocks/foc_stubs.c src/foc.c src/foc_handoff_gate.c src/foc_run_policy.c src/foc_slip_policy.c src/current_reconstruct.c src/current_map_selector.c src/vf_control.c -o $@
