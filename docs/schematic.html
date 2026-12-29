@@ -2,374 +2,359 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>OEW Motor — полная схема соединений</title>
+<title>OEW Motor — принципиальная схема коммутации (ред. 2)</title>
 <style>
-  body { margin:0; background:#020617; color:#e2e8f0;
-         font-family:"JetBrains Mono","Consolas",monospace; }
-  h1 { font-size:16px; margin:0; color:#f8fafc; letter-spacing:0.5px; }
-  .sub { font-size:10px; color:#64748b; margin-top:4px; }
-  .wrap { max-width:1800px; margin:0 auto; padding:16px; }
-  svg { display:block; background:#020617; border:1px solid #1e293b;
-        border-radius:10px; margin-top:12px; }
-  .legend { display:flex; gap:22px; flex-wrap:wrap; margin-top:14px;
-            font-size:10px; color:#94a3b8; }
-  .lg { display:flex; align-items:center; gap:6px; }
-  .sw { width:22px; height:3px; border-radius:2px; display:inline-block; }
-  .note { font-size:10px; color:#64748b; margin-top:10px; line-height:1.6; }
-  .note b { color:#cbd5e1; }
+  body { margin: 0; background: #f1f5f9; color: #0f172a; font-family: Inter, "Segoe UI", Arial, sans-serif; }
+  .wrap { max-width: 1600px; margin: 0 auto; padding: 16px; }
+  svg { display: block; width: 100%; height: auto; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>OEW MOTOR — СХЕМА СОЕДИНЕНИЙ (WIRING OVERVIEW)</h1>
-  <div class="sub">STM32G474RE (Nucleo-G474RE) + 2× STEVAL-IPM20B (SLLIMM STGIB20M60TSL) • АД OEW (6 концов) • AS5048A • Saleae-clone 16ch • rev. 82262ab</div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 1060" width="1560" height="1060" font-family="Inter, Segoe UI, Arial, sans-serif">
+  <defs>
+    <style>
+      .bg { fill: #ffffff; }
+      .title { font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 11.8px; fill: #475569; }
+      .blk-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .blk-sub { font-size: 10.5px; fill: #475569; }
+      .pin { font-size: 10.5px; font-weight: 600; fill: #0f172a; }
+      .pin-m { font-size: 9.5px; fill: #64748b; }
+      .net { font-size: 9.5px; font-weight: 600; }
+      .note-hdr { font-size: 11.5px; font-weight: 700; fill: #0f172a; }
+      .note { font-size: 10.3px; fill: #334155; }
+      .warn { font-size: 10.3px; font-weight: 700; fill: #b91c1c; }
 
-<svg width="1720" height="1310" viewBox="0 0 1720 1310" xmlns="http://www.w3.org/2000/svg">
-<defs>
-  <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-    <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#111c33" stroke-width="0.5"/>
-  </pattern>
-  <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
-    <path d="M0,0 L8,4 L0,8 z" fill="#64748b"/>
-  </marker>
-</defs>
+      .box-mcu { fill: #f8fafc; stroke: #1e293b; stroke-width: 2.2; rx: 8; }
+      .box-inv { fill: #fffbeb; stroke: #d97706; stroke-width: 2; rx: 8; }
+      .box-ina { fill: #f0fdf4; stroke: #15803d; stroke-width: 1.8; rx: 7; }
+      .box-mot { fill: #ecfdf5; stroke: #047857; stroke-width: 2.2; rx: 10; }
+      .box-enc { fill: #f5f3ff; stroke: #6d28d9; stroke-width: 1.8; rx: 7; }
+      .box-hall { fill: #f8fafc; stroke: #64748b; stroke-width: 1.6; stroke-dasharray: 6,4; rx: 7; }
+      .box-note { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.3; rx: 7; }
+      .box-pwr { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.6; rx: 7; }
 
-<rect width="1720" height="1310" fill="url(#grid)"/>
+      .w-pwm1 { stroke: #d97706; stroke-width: 1.8; fill: none; }
+      .w-pwm2 { stroke: #b45309; stroke-width: 1.8; fill: none; }
+      .w-adc  { stroke: #15803d; stroke-width: 1.9; fill: none; }
+      .w-vbus { stroke: #0284c7; stroke-width: 1.9; fill: none; }
+      .w-sd   { stroke: #dc2626; stroke-width: 1.9; fill: none; }
+      .w-enc  { stroke: #6d28d9; stroke-width: 1.8; fill: none; }
+      .w-hall { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5,3; fill: none; }
+      .w-hi   { stroke: #92400e; stroke-width: 3.4; fill: none; stroke-linecap: round; }
+    </style>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#15803d"/>
+    </marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-o" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+  </defs>
 
-<!-- ══════════════ ЗОНЫ (рамки) ══════════════ -->
-<rect x="40"  y="60"  width="320" height="250" rx="10" fill="none" stroke="#334155" stroke-dasharray="6,4"/>
-<text x="50" y="76" font-size="10" fill="#94a3b8">ПК (HOST)</text>
-<rect x="40"  y="620" width="320" height="200" rx="10" fill="none" stroke="#7c3aed" stroke-dasharray="6,4" stroke-opacity="0.5"/>
-<text x="50" y="636" font-size="10" fill="#a78bfa">ЛОГИЧЕСКИЙ АНАЛИЗАТОР (SALEAE-CLONE, FX2)</text>
-<rect x="430" y="40"  width="430" height="880" rx="10" fill="none" stroke="#0e7490" stroke-dasharray="6,4" stroke-opacity="0.6"/>
-<text x="440" y="56" font-size="10" fill="#22d3ee">NUCLEO-G474RE (MB1367)</text>
-<rect x="920" y="40"  width="420" height="520" rx="10" fill="none" stroke="#b45309" stroke-dasharray="6,4" stroke-opacity="0.6"/>
-<text x="930" y="56" font-size="10" fill="#fbbf24">STEVAL-IPM20B №1 (ИНВЕРТОР 1, TIM1)</text>
-<rect x="920" y="600" width="420" height="520" rx="10" fill="none" stroke="#b45309" stroke-dasharray="6,4" stroke-opacity="0.6"/>
-<text x="930" y="616" font-size="10" fill="#fbbf24">STEVAL-IPM20B №2 (ИНВЕРТОР 2, TIM8)</text>
-<rect x="1410" y="260" width="280" height="540" rx="10" fill="none" stroke="#047857" stroke-dasharray="6,4" stroke-opacity="0.6"/>
-<text x="1420" y="276" font-size="10" fill="#34d399">ДВИГАТЕЛЬ АД (OPEN-END WINDING)</text>
-<rect x="1440" y="940" width="220" height="120" rx="10" fill="none" stroke="#6d28d9" stroke-dasharray="6,4" stroke-opacity="0.6"/>
-<text x="1450" y="956" font-size="10" fill="#a78bfa">ЭНКОДЕР AS5048A</text>
+  <rect x="0" y="0" width="1560" height="1060" class="bg"/>
 
-<!-- ══════════════ ПК ══════════════ -->
-<rect x="60" y="90" width="280" height="80" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="60" y="90" width="280" height="80" rx="6" fill="rgba(8,51,68,0.35)" stroke="#22d3ee" stroke-width="1.5"/>
-<text x="75" y="115" font-size="12" fill="#e2e8f0">nucleo_debug_tool.py</text>
-<text x="75" y="133" font-size="9" fill="#94a3b8">UART 115200 • sigrok • autotune GUI</text>
-<text x="75" y="151" font-size="9" fill="#64748b">COM (VCP ST-LINK)</text>
-<rect x="60" y="200" width="280" height="70" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="60" y="200" width="280" height="70" rx="6" fill="rgba(76,29,149,0.3)" stroke="#a78bfa" stroke-width="1.5"/>
-<text x="75" y="225" font-size="12" fill="#e2e8f0">sigrok-cli (fx2lafw)</text>
-<text x="75" y="243" font-size="9" fill="#94a3b8">практ. 8 МГц max • буфер ≈0.16 с</text>
-<text x="75" y="261" font-size="9" fill="#64748b">USB → FX2</text>
+  <!-- HEADER -->
+  <text x="24" y="32" class="title">Схема электрическая принципиальная коммутации: Nucleo-G474RE ↔ 2× STEVAL-IPM20B ↔ 4× INA240A1 (OEW-6T / BM1109) — ред. 2</text>
+  <text x="24" y="52" class="subtitle">Сверено по UM2505 (MB1367), UM2705 Table 6 (STEVAL-IPM20B), RM0440, DS12288, SBOS662 • 2× Dual Injected Simultaneous ADC • VREF+ = +3.3 В (JP8=[2–3])</text>
 
-<!-- ══════════════ ЛА ══════════════ -->
-<rect x="60" y="650" width="280" height="140" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="60" y="650" width="280" height="140" rx="6" fill="rgba(76,29,149,0.3)" stroke="#a78bfa" stroke-width="1.5"/>
-<text x="75" y="675" font-size="12" fill="#e2e8f0">FX2 16ch — D0..D13</text>
-<text x="75" y="694" font-size="9" fill="#94a3b8">D0–D11 = 12 PWM (PWMTab.CHANNELS)</text>
-<text x="75" y="710" font-size="9" fill="#94a3b8">D13 = PB6 sync-триггер</text>
-<text x="75" y="732" font-size="9" fill="#64748b">Inv1: D0..D5 • Inv2: D6..D11</text>
-<text x="75" y="748" font-size="9" fill="#64748b">щупы с пинов PWM → D0..D11</text>
-<text x="75" y="764" font-size="9" fill="#64748b">(подтверждено пользователем)</text>
+  <!-- ====================================================================== -->
+  <!-- LEFT: 4× INA240A1 CURRENT SENSING + AS5048A + HALL (OPTIONAL)          -->
+  <!-- ====================================================================== -->
+  <rect x="24" y="72" width="386" height="395" class="box-ina"/>
+  <text x="38" y="94" class="blk-title" fill="#166534">4× ДАТЧИКА ТОКА INA240A1 (биполярные)</text>
+  <text x="38" y="110" class="blk-sub">VS = +3.3 В (VDDA), REF1 = AGND, REF2 = +3.3 В → Vref = 1.65 В</text>
+  <text x="38" y="124" class="blk-sub">G = 20 В/В, R_shunt = 3 мОм (Kelvin) → 60 мВ/А (±24.2 А гар. / ±26.7 А тип.)</text>
+  <text x="38" y="138" class="blk-sub">На каждом выходе: RC-фильтр 33 Ом + 1 нФ (C0G) у ноги МК</text>
 
-<!-- ══════════════ NUCLEO ══════════════ -->
-<rect x="450" y="70" width="390" height="80" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="450" y="70" width="390" height="80" rx="6" fill="rgba(8,51,68,0.35)" stroke="#22d3ee" stroke-width="1.5"/>
-<text x="465" y="95" font-size="12" fill="#e2e8f0">ST-LINK V3 (встроенный)</text>
-<text x="465" y="113" font-size="9" fill="#94a3b8">USB (VCP COM) • SWD • MCO</text>
-<text x="465" y="131" font-size="9" fill="#64748b">NRST — сброс</text>
-<!-- порты ST-LINK (левая/нижняя кромки) -->
-<circle cx="450" cy="120" r="3.5" fill="#34d399"/>
-<circle cx="450" cy="130" r="3.5" fill="#34d399"/>
-<circle cx="450" cy="140" r="3.5" fill="#34d399"/>
-<circle cx="640" cy="150" r="3.5" fill="#22d3ee"/>
-<circle cx="640" cy="190" r="3.5" fill="#22d3ee"/>
+  <!-- Channel A -->
+  <rect x="38" y="152" width="358" height="68" rx="5" fill="#ffffff" stroke="#86efac" stroke-width="1.3"/>
+  <text x="48" y="170" class="pin" fill="#15803d">U1: INA240A1 — Фаза A (Ia)</text>
+  <text x="48" y="186" class="pin-m">IN+/IN− ← шунт 3 мОм в разрыв фазы U1 (Inv1 → мотор)</text>
+  <text x="48" y="201" class="pin-m">OUT ─[33 Ом]─┬─► PA0 (ADC1_IN1)   [C=1 нФ → AGND]</text>
+  <text x="48" y="214" class="pin-m">Питание: +3.3 В + 100 нФ // 1 мкФ у пина VS</text>
 
-<rect x="450" y="190" width="390" height="510" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="450" y="190" width="390" height="510" rx="6" fill="rgba(8,51,68,0.25)" stroke="#22d3ee" stroke-width="1.5"/>
-<text x="465" y="215" font-size="12" fill="#e2e8f0">MCU STM32G474RE (Cortex-M4F, 170 МГц)</text>
-<text x="465" y="233" font-size="9" fill="#94a3b8">CMSIS-only • PLL HSI16 → 170 МГц • PWM 5 кГц</text>
+  <!-- Channel B -->
+  <rect x="38" y="228" width="358" height="68" rx="5" fill="#ffffff" stroke="#86efac" stroke-width="1.3"/>
+  <text x="48" y="246" class="pin" fill="#15803d">U2: INA240A1 — Фаза B (Ib)</text>
+  <text x="48" y="262" class="pin-m">IN+/IN− ← шунт 3 мОм в разрыв фазы V1 (Inv1 → мотор)</text>
+  <text x="48" y="277" class="pin-m">OUT ─[33 Ом]─┬─► PA1 (ADC2_IN2)   [C=1 нФ → AGND]</text>
+  <text x="48" y="290" class="pin-m">Пара 1: ADC1+ADC2 одновременно с Ia (Dual Inj.)</text>
 
-<!-- пины MCU: левая кромка -->
-<circle cx="450" cy="240" r="3" fill="#34d399"/>
-<text x="458" y="244" font-size="9" fill="#34d399">PA2 USART2_TX</text>
-<circle cx="450" cy="260" r="3" fill="#34d399"/>
-<text x="458" y="264" font-size="9" fill="#34d399">PA3 USART2_RX</text>
-<circle cx="450" cy="300" r="3" fill="#fb923c"/>
-<text x="458" y="304" font-size="9" fill="#fb923c">PB6 TRIG (sync ЛА)</text>
+  <!-- Channel C -->
+  <rect x="38" y="304" width="358" height="68" rx="5" fill="#ffffff" stroke="#86efac" stroke-width="1.3"/>
+  <text x="48" y="322" class="pin" fill="#15803d">U3: INA240A1 — Фаза C (Ic)</text>
+  <text x="48" y="338" class="pin-m">IN+/IN− ← шунт 3 мОм в разрыв фазы W1 (Inv1 → мотор)</text>
+  <text x="48" y="353" class="pin-m">OUT ─[33 Ом]─┬─► PB13 (ADC3_IN5)  [C=1 нФ → AGND]</text>
+  <text x="48" y="366" class="pin-m">I0 = (Ia + Ib + Ic)/3 — программное среднее (3 незав. ветви)</text>
 
-<!-- пины MCU: правая кромка -->
-<!-- PWM1 (TIM1) -->
-<circle cx="840" cy="340" r="3" fill="#fbbf24"/><text x="462" y="344" font-size="8" fill="#fbbf24">TIM1 CH1/1N</text>
-<circle cx="840" cy="356" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="372" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="388" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="404" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="420" r="3" fill="#fbbf24"/><text x="462" y="424" font-size="8" fill="#fbbf24">TIM1 CH3/3N</text>
-<!-- ADC -->
-<circle cx="840" cy="448" r="3" fill="#22d3ee"/><text x="462" y="452" font-size="8" fill="#22d3ee">PA0 ADC2_IN1 (I1)</text>
-<circle cx="840" cy="464" r="3" fill="#22d3ee"/><text x="462" y="468" font-size="8" fill="#22d3ee">PA1 ADC2_IN2 (I2)</text>
-<circle cx="840" cy="480" r="3" fill="#22d3ee"/><text x="462" y="484" font-size="8" fill="#22d3ee">PA6 ADC2_IN3 (Ires)</text>
-<circle cx="840" cy="496" r="3" fill="#22d3ee"/><text x="462" y="500" font-size="8" fill="#22d3ee">PC4 ADC2_IN5 (VBUS)</text>
-<!-- EM_STOP -->
-<circle cx="840" cy="512" r="3" fill="#fb7185"/><text x="462" y="516" font-size="8" fill="#fb7185">PB12 TIM1_BKIN</text>
-<circle cx="840" cy="528" r="3" fill="#fb7185"/><text x="462" y="532" font-size="8" fill="#fb7185">PB4 EM_STOP1</text>
-<circle cx="840" cy="544" r="3" fill="#a78bfa"/><text x="462" y="548" font-size="8" fill="#a78bfa">PA15 TIM2_CH1 (ENC)</text>
-<circle cx="840" cy="560" r="3" fill="#fb7185"/><text x="462" y="564" font-size="8" fill="#fb7185">PD2 TIM8_BKIN</text>
-<circle cx="840" cy="576" r="3" fill="#fb7185"/><text x="462" y="580" font-size="8" fill="#fb7185">PB5 EM_STOP2</text>
-<!-- PWM2 (TIM8) -->
-<circle cx="840" cy="600" r="3" fill="#fbbf24"/><text x="462" y="604" font-size="8" fill="#fbbf24">TIM8 CH1/1N</text>
-<circle cx="840" cy="616" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="632" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="648" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="664" r="3" fill="#fbbf24"/>
-<circle cx="840" cy="680" r="3" fill="#fbbf24"/><text x="462" y="684" font-size="8" fill="#fbbf24">TIM8 CH3/3N</text>
+  <!-- Channel Ibus -->
+  <rect x="38" y="380" width="358" height="74" rx="5" fill="#ffffff" stroke="#86efac" stroke-width="1.3"/>
+  <text x="48" y="398" class="pin" fill="#15803d">U4: INA240A1 — Общий ток шины (Iобщ / Ibus)</text>
+  <text x="48" y="414" class="pin-m">IN+/IN− ← шунт 3 мОм в общую шину DC+ (high-side, без подъёма GND)</text>
+  <text x="48" y="429" class="pin-m">OUT ─[33 Ом]─┬─► PB14 (ADC4_IN4)  [C=1 нФ → AGND]</text>
+  <text x="48" y="443" class="pin-m">Пара 2: ADC3+ADC4 одновременно с Ic (моторинг/рекуп.)</text>
 
-<!-- 3.3V Nucleo -->
-<rect x="450" y="720" width="230" height="70" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="450" y="720" width="230" height="70" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.5"/>
-<text x="465" y="745" font-size="11" fill="#e2e8f0">3.3V (USB 5V → LDO)</text>
-<text x="465" y="763" font-size="9" fill="#94a3b8">MCU VDD • ST-LINK</text>
-<text x="465" y="779" font-size="9" fill="#94a3b8">3.3V плат (J2-25/28) → ОТДЕЛЬНЫЙ источник</text>
+  <!-- ENCODER AS5048A -->
+  <rect x="24" y="484" width="386" height="108" class="box-enc"/>
+  <text x="38" y="506" class="blk-title" fill="#5b21b6">ЭНКОДЕР AS5048A (текущий датчик угла)</text>
+  <text x="38" y="524" class="pin-m">• Выход PWM (920 Гц, 14 бит) ──► PA15 (CN7-17 напрямую, TIM2_CH1 AF1)</text>
+  <text x="38" y="540" class="pin-m">• Питание: +3.3 В (от Nucleo CN7-16) + 100 нФ, общий GND</text>
+  <text x="38" y="556" class="pin-m">• SB37 = OFF (иначе PA15 закоротит PC0 на CN7-38); SB9 — JTDI (CN4-10)</text>
+  <text x="38" y="572" class="pin-m">• Используется в BLDC6 (b6 enc) и будущем PM-FOC</text>
 
-<!-- 3.3V логики плат (отдельный источник, развязка T4') -->
-<rect x="450" y="820" width="310" height="90" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="450" y="820" width="310" height="90" rx="6" fill="rgba(148,163,184,0.15)" stroke="#94a3b8" stroke-width="1.5"/>
-<text x="465" y="845" font-size="11" fill="#e2e8f0">3.3V логики плат (отдельный источник)</text>
-<text x="465" y="863" font-size="9" fill="#94a3b8">внешний LDO/DC 3.3V • GND общий</text>
-<text x="465" y="879" font-size="9" fill="#94a3b8">S1 — ключ снятия 3.3V (T4')</text>
-<text x="465" y="895" font-size="8" fill="#64748b">НЕ от шины Nucleo (развязка)</text>
+  <!-- HALL SENSORS (OPTIONAL / FUTURE) -->
+  <rect x="24" y="608" width="386" height="196" class="box-hall"/>
+  <text x="38" y="630" class="blk-title" fill="#334155">ДАТЧИКИ ХОЛЛА Ha/Hb/Hc (РЕЗЕРВ — НЕ АКТИВНЫ)</text>
+  <text x="38" y="646" class="warn">В прошивке не используются; пины не закреплены в TZ_HALL_DRIVER_V0_1</text>
+  <text x="38" y="664" class="pin-m">Вариант под будущий драйвер (TIM4 XOR TI1S):</text>
+  <text x="38" y="681" class="pin">• Ha ──[1 кОм]─┬─► PA11 (CN10-14, TIM4_CH1 AF10)</text>
+  <text x="38" y="697" class="pin">• Hb ──[1 кОм]─┬─► PA12 (CN10-12, TIM4_CH2 AF10) или PB7</text>
+  <text x="38" y="713" class="pin">• Hc ──[1 кОм]─┬─► PB8  (CN10-3,  TIM4_CH3 AF2)*</text>
+  <text x="38" y="730" class="pin-m">Open-drain: R_pu = 4.7 кОм → +3.3 В + 1 нФ. Push-pull 5 В: делитель/буфер!</text>
+  <text x="38" y="744" class="pin-m">Питание Холлов: +5 В (или +3.3 В по B1.2-4) от отд. БП. PA11/PA12 = USB.</text>
+  <text x="38" y="762" class="pin-m">*PB8 = BOOT0: проверить CubeProgrammer Option Bytes FLASH_OPTR:</text>
+  <text x="38" y="776" class="pin-m"> нужно nSWBOOT0 = 0 И nBOOT0 = 1 (JP7 OFF), иначе уход в bootloader.</text>
+  <text x="38" y="790" class="pin-m"> Альтернатива EXTI на 5V-tolerant (FT) пинах: PA8, PA9, PC9 (не PA6!).</text>
 
-<!-- ══════════════ STEVAL №1 ══════════════ -->
-<rect x="950" y="110" width="360" height="170" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="950" y="110" width="360" height="170" rx="6" fill="rgba(120,53,15,0.25)" stroke="#fbbf24" stroke-width="1.5"/>
-<text x="965" y="135" font-size="12" fill="#e2e8f0">SLLIMM STGIB20M60TSL</text>
-<text x="965" y="153" font-size="9" fill="#94a3b8">6× IGBT + драйверы + bootstrap</text>
-<text x="965" y="171" font-size="9" fill="#94a3b8">защита: desat/OC/UVLO → SD</text>
-<text x="1230" y="183" font-size="9" fill="#94a3b8">J4 VCC: 15V (≤20V) — aux-питание модуля (раздельно для T4a'/T4b')</text>
-<text x="965" y="195" font-size="9" fill="#fb7185">SD = выход ошибки (open-drain, act-low)</text>
-<text x="965" y="213" font-size="9" fill="#fb7185">R28: 3.3V → SD (подтяжка)</text>
-<text x="965" y="237" font-size="9" fill="#94a3b8">One-shunt SW5/SW6 • ОУ gain 2.1, bias 1.65V</text>
-<text x="965" y="255" font-size="9" fill="#64748b">J2-25 +V power 3.3V (логика плат)</text>
-<circle cx="950" cy="140" r="3" fill="#94a3b8"/><text x="958" y="144" font-size="8" fill="#94a3b8">3.3V (J2-25/28)</text>
+  <!-- POWER / SOLDER BRIDGES NOTES -->
+  <rect x="24" y="820" width="386" height="218" class="box-pwr"/>
+  <text x="38" y="842" class="note-hdr" fill="#991b1b">ОБЯЗАТЕЛЬНЫЕ ПЕРЕМЫЧКИ NUCLEO-G474RE (UM2505)</text>
+  <text x="38" y="861" class="warn">1. JP8 = [2–3] (VREF+ = VDD = 3.3 В) — иначе ошибка тока!</text>
+  <text x="38" y="878" class="note">2. SB36 = ON, SB37 = OFF (CN7-38 = PC0); проверить SB35 (PC1↔CN7-36)</text>
+  <text x="38" y="895" class="note">3. PA15 → CN7-17 напрямую (SB9 = JTDI на CN4-10, не трогать)</text>
+  <text x="38" y="912" class="note">4. SB21 = OFF (SB16 = ON) → кнопка USER снята с PA0</text>
+  <text x="38" y="929" class="note">5. SB33 = ON, SB12/SB13 = OFF → PC4 (VBUS) на CN10-34</text>
+  <text x="38" y="949" class="note-hdr" fill="#991b1b">ПИТАНИЕ И ЗЕМЛИ (UM2705 Table 6)</text>
+  <text x="38" y="967" class="note">• Nucleo + 4× INA240A1 + AS5048A: +3.3 В (VDDA/VDD) + AGND</text>
+  <text x="38" y="983" class="note">• STEVAL J2-25 (+V power) = +5 В; J2-28 (VDD_m) = +3.3 В (отд. БП)</text>
+  <text x="38" y="999" class="note">• Драйверы IPM (J4 VCC обеих плат): +15 В (≤20 В), GND общий</text>
+  <text x="38" y="1015" class="note">• Силовой DC-link: 12–15 В (тест, 2–3 А) / 48 В (ном.)</text>
 
-<rect x="950" y="320" width="360" height="220" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="950" y="320" width="360" height="220" rx="6" fill="rgba(120,53,15,0.18)" stroke="#fbbf24" stroke-width="1.5"/>
-<text x="965" y="336" font-size="11" fill="#e2e8f0">J2 (Motor Control, 34-pin)</text>
-<text x="975" y="350" font-size="8" fill="#fbbf24">pin 3 HIN_U1</text>
-<text x="975" y="366" font-size="8" fill="#fbbf24">pin 5 LIN_U1</text>
-<text x="975" y="382" font-size="8" fill="#fbbf24">pin 7 HIN_V1</text>
-<text x="975" y="398" font-size="8" fill="#fbbf24">pin 9 LIN_V1</text>
-<text x="975" y="414" font-size="8" fill="#fbbf24">pin 11 HIN_W1</text>
-<text x="975" y="430" font-size="8" fill="#fbbf24">pin 13 LIN_W1</text>
-<text x="975" y="458" font-size="8" fill="#22d3ee">pin 15/17/19 → I1 (PA0)</text>
-<text x="975" y="506" font-size="8" fill="#22d3ee">pin 14 HV bus → VBUS</text>
-<text x="975" y="538" font-size="8" fill="#fb7185">EM_STOP1 (J2-1): BKIN PB12 + упр.</text>
-<!-- порты J2-1 (кромка x=950) -->
-<circle cx="950" cy="340" r="3.5" fill="#fbbf24"/><circle cx="950" cy="356" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="372" r="3.5" fill="#fbbf24"/><circle cx="950" cy="388" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="404" r="3.5" fill="#fbbf24"/><circle cx="950" cy="420" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="448" r="3.5" fill="#22d3ee"/>
-<circle cx="950" cy="496" r="3.5" fill="#22d3ee"/>
-<circle cx="950" cy="528" r="3.5" fill="#fb7185"/>
+  <!-- ====================================================================== -->
+  <!-- CENTER: NUCLEO-G474RE (STM32G474RET6)                                  -->
+  <!-- ====================================================================== -->
+  <rect x="472" y="72" width="396" height="966" class="box-mcu"/>
+  <rect x="472" y="72" width="396" height="52" rx="8" fill="#1e293b"/>
+  <text x="670" y="95" text-anchor="middle" font-size="15" font-weight="700" fill="#ffffff">NUCLEO-G474RE (STM32G474RET6)</text>
+  <text x="670" y="114" text-anchor="middle" font-size="10.5" fill="#cbd5e1">Morpho CN7 (лев.) / CN10 (прав.) • USB ST-LINK (PA2/PA3 USART2)</text>
 
-<!-- STEVAL №1: DC клеммы -->
-<text x="1270" y="100" font-size="9" fill="#94a3b8">DC+</text>
-<text x="1270" y="190" font-size="9" fill="#94a3b8">DC−</text>
+  <!-- LEFT PINS OF NUCLEO (ADC + ENC + HALL) -->
+  <text x="484" y="144" class="note-hdr" fill="#15803d">АНАЛОГОВЫЕ ВХОДЫ (ADC1..4)</text>
+  <circle cx="472" cy="176" r="4.5" fill="#15803d"/><text x="482" y="180" class="pin">PA0</text><text x="519" y="180" class="pin-m">CN7-28 / A0 • ADC1_IN1 (Ia)</text>
+  <circle cx="472" cy="252" r="4.5" fill="#15803d"/><text x="482" y="256" class="pin">PA1</text><text x="519" y="256" class="pin-m">CN7-30 / A1 • ADC2_IN2 (Ib)</text>
+  <circle cx="472" cy="328" r="4.5" fill="#15803d"/><text x="482" y="332" class="pin">PB13</text><text x="519" y="332" class="pin-m">CN10-30 • ADC3_IN5 (Ic)</text>
+  <circle cx="472" cy="404" r="4.5" fill="#15803d"/><text x="482" y="408" class="pin">PB14</text><text x="519" y="408" class="pin-m">CN10-28 • ADC4_IN4 (Iобщ)</text>
 
-<!-- STEVAL №1: выходы моста -->
-<text x="1270" y="300" font-size="9" fill="#34d399">U1</text>
-<text x="1270" y="340" font-size="9" fill="#34d399">V1</text>
-<text x="1270" y="380" font-size="9" fill="#34d399">W1</text>
-<text x="1300" y="282" font-size="8" fill="#64748b">→ начало катушек</text>
+  <text x="484" y="514" class="note-hdr" fill="#5b21b6">ЭНКОДЕР AS5048A</text>
+  <circle cx="472" cy="536" r="4.5" fill="#6d28d9"/><text x="482" y="540" class="pin">PA15</text><text x="519" y="540" class="pin-m">CN7-17 • TIM2_CH1 AF1</text>
 
-<!-- ══════════════ STEVAL №2 ══════════════ -->
-<rect x="950" y="660" width="360" height="170" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="950" y="660" width="360" height="170" rx="6" fill="rgba(120,53,15,0.25)" stroke="#fbbf24" stroke-width="1.5"/>
-<text x="965" y="685" font-size="12" fill="#e2e8f0">SLLIMM STGIB20M60TSL</text>
-<text x="1080" y="703" font-size="9" fill="#94a3b8">6× IGBT + драйверы + bootstrap</text>
-<text x="1080" y="721" font-size="9" fill="#94a3b8">защита: desat/OC/UVLO → SD</text>
-<text x="1230" y="733" font-size="9" fill="#94a3b8">J4 VCC: 15V (≤20V) — aux-питание модуля (раздельно для T4a'/T4b')</text>
-<text x="1080" y="745" font-size="9" fill="#fb7185">SD = выход ошибки (open-drain, act-low)</text>
-<text x="1080" y="763" font-size="9" fill="#fb7185">R28: 3.3V → SD (подтяжка)</text>
-<text x="1080" y="787" font-size="9" fill="#94a3b8">One-shunt SW5/SW6 • ОУ gain 2.1, bias 1.65V</text>
-<text x="1080" y="805" font-size="9" fill="#64748b">J2-25 +V power 3.3V (логика плат)</text>
-<circle cx="950" cy="716" r="3" fill="#fb7185"/><text x="958" y="720" font-size="8" fill="#fb7185">EM_STOP2 (J2-1): BKIN PD2 + упр.</text>
-<circle cx="950" cy="740" r="3" fill="#94a3b8"/><text x="958" y="744" font-size="8" fill="#94a3b8">3.3V (J2-25/28)</text>
+  <text x="484" y="656" class="note-hdr" fill="#64748b">ХОЛЛЫ (РЕЗЕРВ, TIM4)</text>
+  <circle cx="472" cy="676" r="4" fill="#94a3b8"/><text x="482" y="680" class="pin-m">PA11 • CN10-14 • TIM4_CH1</text>
+  <circle cx="472" cy="696" r="4" fill="#94a3b8"/><text x="482" y="700" class="pin-m">PA12 • CN10-12 • TIM4_CH2</text>
+  <circle cx="472" cy="716" r="4" fill="#94a3b8"/><text x="482" y="720" class="pin-m">PB8  • CN10-3  • TIM4_CH3*</text>
 
-<rect x="950" y="870" width="360" height="210" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="950" y="870" width="360" height="210" rx="6" fill="rgba(120,53,15,0.18)" stroke="#fbbf24" stroke-width="1.5"/>
-<text x="965" y="886" font-size="11" fill="#e2e8f0">J2 (Motor Control, 34-pin)</text>
-<text x="975" y="900" font-size="8" fill="#fbbf24">pin 3 HIN_U2</text>
-<text x="975" y="916" font-size="8" fill="#fbbf24">pin 5 LIN_U2</text>
-<text x="975" y="932" font-size="8" fill="#fbbf24">pin 7 HIN_V2</text>
-<text x="975" y="948" font-size="8" fill="#fbbf24">pin 9 LIN_V2</text>
-<text x="975" y="964" font-size="8" fill="#fbbf24">pin 11 HIN_W2</text>
-<text x="975" y="980" font-size="8" fill="#fbbf24">pin 13 LIN_W2</text>
-<text x="975" y="1000" font-size="8" fill="#22d3ee">pin 15/17/19 → I2 (PA1)</text>
-<!-- порты J2-2 (кромка x=950) -->
-<circle cx="950" cy="890" r="3.5" fill="#fbbf24"/><circle cx="950" cy="906" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="922" r="3.5" fill="#fbbf24"/><circle cx="950" cy="938" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="954" r="3.5" fill="#fbbf24"/><circle cx="950" cy="970" r="3.5" fill="#fbbf24"/>
-<circle cx="950" cy="990" r="3.5" fill="#22d3ee"/>
+  <text x="484" y="778" class="note-hdr" fill="#334155">СЕРВИС И СВЯЗЬ</text>
+  <text x="484" y="798" class="pin-m">PA2 (CN10-35) — USART2_TX (ST-LINK 115200)</text>
+  <text x="484" y="814" class="pin-m">PA3 (CN10-37) — USART2_RX (ST-LINK)</text>
+  <text x="484" y="830" class="pin-m">PB6 (CN10-17) — TRIG (выход синхро осцил.)</text>
+  <text x="484" y="846" class="pin-m">PB3 (CN10-31) — SWO (трассировка)</text>
+  <text x="484" y="862" class="pin-m">PB4/PB5 — в прошивке НЕ драйвятся (на J2 EN нет)</text>
+  <text x="484" y="882" class="pin-m">AGND / GND: CN7-19,20,22 / CN10-9,20</text>
+  <text x="484" y="898" class="pin-m">VDD / +3.3 В: CN7-16 • JP8 = [2–3]</text>
 
-<!-- STEVAL №2: DC клеммы -->
-<text x="1270" y="650" font-size="9" fill="#94a3b8">DC+</text>
-<text x="1320" y="740" font-size="9" fill="#94a3b8">DC−</text>
+  <!-- RIGHT PINS OF NUCLEO: TIM1 (INV1) + TIM8 (INV2) + SD + VBUS -->
+  <text x="856" y="144" text-anchor="end" class="note-hdr" fill="#b45309">ИНВЕРТОР 1 (TIM1)</text>
+  <circle cx="868" cy="168" r="4.5" fill="#d97706"/><text x="858" y="172" text-anchor="end" class="pin">PC0 (CN7-38, SB36)</text>
+  <circle cx="868" cy="194" r="4.5" fill="#d97706"/><text x="858" y="198" text-anchor="end" class="pin">PA7 (CN10-15)</text>
+  <circle cx="868" cy="220" r="4.5" fill="#d97706"/><text x="858" y="224" text-anchor="end" class="pin">PC1 (CN7-36)</text>
+  <circle cx="868" cy="246" r="4.5" fill="#d97706"/><text x="858" y="250" text-anchor="end" class="pin">PB0 (CN7-34)</text>
+  <circle cx="868" cy="272" r="4.5" fill="#d97706"/><text x="858" y="276" text-anchor="end" class="pin">PC2 (CN7-35)</text>
+  <circle cx="868" cy="298" r="4.5" fill="#d97706"/><text x="858" y="302" text-anchor="end" class="pin">PB1 (CN10-24)</text>
 
-<!-- STEVAL №2: выходы моста -->
-<text x="1270" y="860" font-size="9" fill="#34d399">U2</text>
-<text x="1270" y="900" font-size="9" fill="#34d399">V2</text>
-<text x="1270" y="940" font-size="9" fill="#34d399">W2</text>
-<text x="1300" y="842" font-size="8" fill="#64748b">→ концы катушек</text>
+  <circle cx="868" cy="346" r="4.5" fill="#dc2626"/><text x="858" y="350" text-anchor="end" class="pin" fill="#b91c1c">PB12 (CN10-16) BKIN1</text>
+  <circle cx="868" cy="396" r="4.5" fill="#0284c7"/><text x="858" y="400" text-anchor="end" class="pin" fill="#0369a1">PC4 (CN10-34) VBUS</text>
 
-<!-- ══════════════ DC-LINK ══════════════ -->
-<line x1="1360" y1="100" x2="1360" y2="720" stroke="#64748b" stroke-width="3" stroke-dasharray="2,3"/>
-<text x="1372" y="120" font-size="9" fill="#cbd5e1">HV+</text>
-<text x="1372" y="300" font-size="9" fill="#64748b">общий DC-link</text>
-<text x="1372" y="316" font-size="9" fill="#94a3b8">C-банк</text>
-<text x="1372" y="400" font-size="9" fill="#fb7185">⛔ ОТСОЕДИНЁН</text>
-<text x="1372" y="416" font-size="9" fill="#fb7185">no-HV</text>
-<text x="1372" y="700" font-size="9" fill="#64748b">HV−</text>
+  <line x1="680" y1="442" x2="860" y2="442" stroke="#e2e8f0" stroke-width="1.5"/>
 
-<!-- ══════════════ ДВИГАТЕЛЬ ══════════════ -->
-<circle cx="1545" cy="480" r="90" fill="#0f172a" stroke="#34d399" stroke-width="2"/>
-<circle cx="1545" cy="480" r="60" fill="none" stroke="#34d399" stroke-width="1" stroke-dasharray="4,4"/>
-<text x="1545" y="475" font-size="14" fill="#34d399" text-anchor="middle">3-фазный</text>
-<text x="1545" y="493" font-size="14" fill="#34d399" text-anchor="middle">АД (OEW)</text>
-<text x="1545" y="555" font-size="9" fill="#94a3b8" text-anchor="middle">6 концов: U1/V1/W1 ← Inv1</text>
-<text x="1545" y="570" font-size="9" fill="#94a3b8" text-anchor="middle">U2/V2/W2 ← Inv2</text>
-<text x="1545" y="585" font-size="9" fill="#64748b" text-anchor="middle">V_A = (2d/100 − 1)·Vbus</text>
+  <text x="856" y="556" text-anchor="end" class="note-hdr" fill="#92400e">ИНВЕРТОР 2 (TIM8)</text>
+  <circle cx="868" cy="580" r="4.5" fill="#b45309"/><text x="858" y="584" text-anchor="end" class="pin">PC6 (CN10-4)</text>
+  <circle cx="868" cy="606" r="4.5" fill="#b45309"/><text x="858" y="610" text-anchor="end" class="pin">PC10 (CN7-1)</text>
+  <circle cx="868" cy="632" r="4.5" fill="#b45309"/><text x="858" y="636" text-anchor="end" class="pin">PC7 (CN10-19)</text>
+  <circle cx="868" cy="658" r="4.5" fill="#b45309"/><text x="858" y="662" text-anchor="end" class="pin">PC11 (CN7-2)</text>
+  <circle cx="868" cy="684" r="4.5" fill="#b45309"/><text x="858" y="688" text-anchor="end" class="pin">PC8 (CN10-2)</text>
+  <circle cx="868" cy="710" r="4.5" fill="#b45309"/><text x="858" y="714" text-anchor="end" class="pin">PC12 (CN7-3)</text>
 
-<!-- ══════════════ ЭНКОДЕР ══════════════ -->
-<rect x="1440" y="940" width="220" height="120" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="1440" y="940" width="220" height="120" rx="6" fill="rgba(109,40,217,0.3)" stroke="#a78bfa" stroke-width="1.5"/>
-<text x="1455" y="965" font-size="11" fill="#e2e8f0">AS5048A (PWM-выход)</text>
-<text x="1455" y="986" font-size="9" fill="#94a3b8">PA15 TIM2_CH1 (AF1)</text>
-<text x="1455" y="1004" font-size="9" fill="#94a3b8">VCC 3.3V • GND</text>
-<text x="1455" y="1022" font-size="9" fill="#64748b">PWM 920 Гц, duty → угол</text>
-<circle cx="1440" cy="975" r="3" fill="#a78bfa"/>
+  <circle cx="868" cy="756" r="4.5" fill="#dc2626"/><text x="858" y="760" text-anchor="end" class="pin" fill="#b91c1c">PD2 (CN7-4) BKIN8</text>
 
-<!-- ══════════════ CT (датчик Ires) ══════════════ -->
-<rect x="1330" y="300" width="90" height="80" rx="6" fill="#0f172a" stroke="#22d3ee" stroke-width="1.5"/>
-<text x="1338" y="330" font-size="9" fill="#22d3ee">CT 1:1000</text>
-<text x="1338" y="348" font-size="8" fill="#94a3b8">провода A/B/C</text>
-<text x="1338" y="364" font-size="8" fill="#94a3b8">от Inv1 → iz</text>
-<circle cx="1330" cy="380" r="3" fill="#22d3ee"/>
+  <!-- Sync note inside MCU -->
+  <rect x="488" y="924" width="364" height="98" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="500" y="944" class="note-hdr" fill="#1d4ed8">СИНХРОНИЗАЦИЯ ТАЙМЕРОВ И АЦП</text>
+  <text x="500" y="962" class="note">• TIM1 (Master, center-aligned, 5 кГц, RCR=1) → TRGO (Update)</text>
+  <text x="500" y="978" class="note">• TIM8 (Slave, Reset от ITR0 = TIM1_TRGO)</text>
+  <text x="500" y="994" class="note">• ADC1+ADC2 и ADC3+ADC4: запуск от TIM1_TRGO (JEXTSEL=0)</text>
+  <text x="500" y="1010" class="note">• SD1/SD2: только вход AF (без подтяжки в МК, R28 на STEVAL)</text>
 
-<!-- ══════════════ ФИКСТУРА T2/T3 ══════════════ -->
-<rect x="620" y="1060" width="280" height="130" rx="6" fill="#0f172a" stroke="#1e293b"/>
-<rect x="620" y="1060" width="280" height="130" rx="6" fill="rgba(251,113,133,0.12)" stroke="#fb7185" stroke-width="1.5"/>
-<text x="635" y="1085" font-size="11" fill="#e2e8f0">ФИКСТУРА T2/T3 (open-drain)</text>
+  <!-- ====================================================================== -->
+  <!-- RIGHT: STEVAL-IPM20B #1 AND #2 + BM1109 MOTOR                          -->
+  <!-- ====================================================================== -->
+  <!-- STEVAL #1 -->
+  <rect x="1000" y="72" width="304" height="390" class="box-inv"/>
+  <rect x="1000" y="72" width="304" height="44" rx="8" fill="#d97706"/>
+  <text x="1152" y="92" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">STEVAL-IPM20B №1 (Inv 1)</text>
+  <text x="1152" y="108" text-anchor="middle" font-size="10" fill="#fef3c7">SLLIMM STGIB20M60TSL • J2 (UM2705 Table 6)</text>
 
-<!-- ══════════════ ЛИНИИ СВЯЗЕЙ ══════════════ -->
+  <circle cx="1000" cy="168" r="4" fill="#d97706"/><text x="1010" y="172" class="pin">J2-3  HIN_U1</text>
+  <circle cx="1000" cy="194" r="4" fill="#d97706"/><text x="1010" y="198" class="pin">J2-5  LIN_U1</text>
+  <circle cx="1000" cy="220" r="4" fill="#d97706"/><text x="1010" y="224" class="pin">J2-7  HIN_V1</text>
+  <circle cx="1000" cy="246" r="4" fill="#d97706"/><text x="1010" y="250" class="pin">J2-9  LIN_V1</text>
+  <circle cx="1000" cy="272" r="4" fill="#d97706"/><text x="1010" y="276" class="pin">J2-11 HIN_W1</text>
+  <circle cx="1000" cy="298" r="4" fill="#d97706"/><text x="1010" y="302" class="pin">J2-13 LIN_W1</text>
 
-<!-- USB ПК → ST-LINK -->
-<path d="M 340 130 L 450 130" stroke="#34d399" stroke-width="2"/>
-<text x="370" y="122" font-size="9" fill="#34d399">USB (VCP+SWD)</text>
+  <circle cx="1000" cy="346" r="4" fill="#dc2626"/><text x="1010" y="350" class="pin" fill="#b91c1c">J2-1  EM_STOP1 / SD1 (OD, R28)</text>
+  <circle cx="1000" cy="396" r="4" fill="#0284c7"/><text x="1010" y="400" class="pin" fill="#0369a1">J2-14 VBUS_DIV (1:125, +100 нФ)</text>
 
-<!-- USB ПК → ЛА -->
-<path d="M 200 235 L 200 650" stroke="#a78bfa" stroke-width="2" stroke-dasharray="5,4"/>
-<text x="207" y="440" font-size="9" fill="#a78bfa">USB</text>
+  <text x="1010" y="424" class="pin-m">J2-25 = +5 В (+V power) • J2-28 = +3.3 В (VDD_m)</text>
+  <text x="1010" y="439" class="pin-m">Чётные пины J2 = GND • J4 VCC = +15 В</text>
+  <text x="1010" y="454" class="pin-m">Выходы ОУ J2-15/17/19 от PA0/PA1 отключены</text>
 
-<!-- SWD ST-LINK → MCU -->
-<path d="M 640 150 L 640 190" stroke="#22d3ee" stroke-width="2"/>
-<text x="648" y="170" font-size="9" fill="#22d3ee">SWD</text>
+  <!-- STEVAL #1 power outputs -->
+  <text x="1294" y="182" text-anchor="end" class="pin" fill="#047857">U1 ►</text>
+  <text x="1294" y="232" text-anchor="end" class="pin" fill="#047857">V1 ►</text>
+  <text x="1294" y="282" text-anchor="end" class="pin" fill="#047857">W1 ►</text>
+  <text x="1294" y="138" text-anchor="end" class="pin" fill="#dc2626">DC+ / DC−</text>
 
-<!-- UART PA2/PA3 → ST-LINK -->
-<path d="M 450 240 L 425 240 L 425 120 L 450 120" stroke="#34d399" stroke-width="2" fill="none"/>
-<path d="M 450 260 L 410 260 L 410 140 L 450 140" stroke="#34d399" stroke-width="2" fill="none"/>
-<text x="390" y="205" font-size="8" fill="#34d399">PA2/PA3</text>
+  <!-- STEVAL #2 -->
+  <rect x="1000" y="508" width="304" height="360" class="box-inv"/>
+  <rect x="1000" y="508" width="304" height="44" rx="8" fill="#b45309"/>
+  <text x="1152" y="528" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">STEVAL-IPM20B №2 (Inv 2)</text>
+  <text x="1152" y="544" text-anchor="middle" font-size="10" fill="#fef3c7">SLLIMM STGIB20M60TSL • J2 (UM2705 Table 6)</text>
 
-<!-- TRIG PB6 → ЛА D13 -->
-<path d="M 450 300 L 380 300 L 380 790 L 340 790" stroke="#fb923c" stroke-width="2" fill="none"/>
-<text x="330" y="540" font-size="9" fill="#fb923c">PB6 → D13</text>
+  <circle cx="1000" cy="580" r="4" fill="#b45309"/><text x="1010" y="584" class="pin">J2-3  HIN_U2</text>
+  <circle cx="1000" cy="606" r="4" fill="#b45309"/><text x="1010" y="610" class="pin">J2-5  LIN_U2</text>
+  <circle cx="1000" cy="632" r="4" fill="#b45309"/><text x="1010" y="636" class="pin">J2-7  HIN_V2</text>
+  <circle cx="1000" cy="658" r="4" fill="#b45309"/><text x="1010" y="662" class="pin">J2-9  LIN_V2</text>
+  <circle cx="1000" cy="684" r="4" fill="#b45309"/><text x="1010" y="688" class="pin">J2-11 HIN_W2</text>
+  <circle cx="1000" cy="710" r="4" fill="#b45309"/><text x="1010" y="714" class="pin">J2-13 LIN_W2</text>
 
-<!-- PWM1: TIM1 → J2-1 (горизонтали) -->
-<path d="M 840 340 L 950 340" stroke="#fbbf24" stroke-width="1.5"/>
-<path d="M 840 356 L 950 356" stroke="#fbbf24" stroke-width="1.5"/>
-<path d="M 840 372 L 950 372" stroke="#fbbf24" stroke-width="1.5"/>
-<path d="M 840 388 L 950 388" stroke="#fbbf24" stroke-width="1.5"/>
-<path d="M 840 404 L 950 404" stroke="#fbbf24" stroke-width="1.5"/>
-<path d="M 840 420 L 950 420" stroke="#fbbf24" stroke-width="1.5"/>
+  <circle cx="1000" cy="756" r="4" fill="#dc2626"/><text x="1010" y="760" class="pin" fill="#b91c1c">J2-1  EM_STOP2 / SD2 (OD, R28)</text>
 
-<!-- ADC: I1, VBUS → J2-1; I2 → J2-2; Ires → CT -->
-<path d="M 840 448 L 950 448" stroke="#22d3ee" stroke-width="1.5"/>
-<path d="M 840 496 L 950 496" stroke="#22d3ee" stroke-width="1.5"/>
-<path d="M 840 464 L 915 464 L 915 990 L 950 990" stroke="#22d3ee" stroke-width="1.5" fill="none"/>
-<path d="M 840 480 L 895 480 L 895 600 L 1330 600 L 1330 380" stroke="#22d3ee" stroke-width="1.5" fill="none"/>
+  <text x="1010" y="814" class="pin-m">J2-25 = +5 В (+V power) • J2-28 = +3.3 В (VDD_m)</text>
+  <text x="1010" y="829" class="pin-m">Чётные пины J2 = GND • J4 VCC = +15 В</text>
+  <text x="1010" y="844" class="pin-m">Выходы ОУ J2-15/17/19 от PA0/PA1 отключены</text>
+  <text x="1010" y="859" class="pin-m">DC+ / DC− общие с Inv1 (через шунт Iобщ)</text>
 
-<!-- BKIN+EM_STOP1: PB12 + PB4 → EM_STOP1 (J2-1 платы №1) -->
-<path d="M 840 512 L 840 528" stroke="#fb7185" stroke-width="2"/>
-<path d="M 840 528 L 950 528" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <!-- STEVAL #2 power outputs -->
+  <text x="1294" y="612" text-anchor="end" class="pin" fill="#047857">U2 ►</text>
+  <text x="1294" y="662" text-anchor="end" class="pin" fill="#047857">V2 ►</text>
+  <text x="1294" y="712" text-anchor="end" class="pin" fill="#047857">W2 ►</text>
 
-<!-- ENC → AS5048A -->
-<path d="M 840 544 L 900 544 L 900 850 L 1380 850 L 1380 975 L 1440 975" stroke="#a78bfa" stroke-width="2" fill="none"/>
+  <!-- DC-LINK BLOCK -->
+  <rect x="1000" y="886" width="536" height="152" class="box-note"/>
+  <text x="1016" y="908" class="blk-title">СИЛОВАЯ ШИНА DC-LINK И ШУНТ Iобщ (U4)</text>
+  <text x="1016" y="927" class="note">• ЛБП (12–15 В, 2–3 А на 1-м пуске; далее до 48 В) ──► [Шунт 3 мОм high-side в DC+ → U4 INA240A1 (PB14)] ──► общий DC+ STEVAL №1+№2</text>
+  <text x="1016" y="945" class="note">• DC− обеих плат STEVAL соединён напрямую (звезда масс: DC− ↔ логический GND в одной точке, без шунта в DC− и без земляной петли).</text>
+  <text x="1016" y="963" class="note">• Фазные шунты 3 мОм (U1/U2/U3) — в разрыв проводов U1, V1, W1 между STEVAL №1 и мотором (IN+ к инвертору, IN− к мотору).</text>
+  <text x="1016" y="981" class="note">• Внутренние шунты STEVAL R25/R26/R27 (30 мОм) остаются в силовой цепи (защита CIN/SD — проверить SW1/SW2/SW4/SW5–SW8).</text>
+  <text x="1016" y="999" class="warn">• Измерительные выходы ОУ STEVAL (J2-15/17/19) отключены от PA0/PA1 — на АЦП приходят только 4× INA240A1!</text>
+  <text x="1016" y="1017" class="note">• BM1109: звезда разомкнута → 3 независимые ветви (U1–U2, V1–V2, W1–W2), 9N6P, p = 3, R_φ ≈ 25 мОм, L_φ ≈ 136 мкГн.</text>
 
-<!-- BKIN+EM_STOP2: PD2 + PB5 → EM_STOP2 (J2-1 платы №2) -->
-<path d="M 840 560 L 840 576" stroke="#fb7185" stroke-width="2"/>
-<path d="M 840 576 L 905 576 L 905 716 L 950 716" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3" fill="none"/>
+  <!-- MOTOR BM1109 (OEW) -->
+  <rect x="1364" y="286" width="172" height="320" class="box-mot"/>
+  <text x="1450" y="314" text-anchor="middle" class="blk-title" fill="#065f46">BM1109</text>
+  <text x="1450" y="331" text-anchor="middle" class="blk-sub" fill="#047857">PM (шильдик BLDC)</text>
+  <text x="1450" y="346" text-anchor="middle" class="pin-m">9N6P • p=3 • ЭДС: этап C</text>
+  <text x="1450" y="361" text-anchor="middle" class="blk-sub" fill="#047857">OEW (6 выводов)</text>
 
-<!-- PWM2: TIM8 → J2-2 (веер вниз) -->
-<path d="M 840 600 L 920 600 L 920 890 L 950 890" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
-<path d="M 840 616 L 925 616 L 925 906 L 950 906" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
-<path d="M 840 632 L 930 632 L 930 922 L 950 922" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
-<path d="M 840 648 L 935 648 L 935 938 L 950 938" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
-<path d="M 840 664 L 940 664 L 940 954 L 950 954" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
-<path d="M 840 680 L 945 680 L 945 970 L 950 970" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
+  <!-- 3 windings -->
+  <rect x="1384" y="378" width="132" height="44" rx="5" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+  <text x="1450" y="397" text-anchor="middle" class="pin">Фаза A: U1 ── U2</text>
+  <text x="1450" y="412" text-anchor="middle" class="pin-m">жёлтый • ~20 мОм</text>
 
-<!-- 3.3V logic: отдельный источник → J2-25/28 обоих (развязка) -->
-<path d="M 760 860 L 895 860 L 895 140 L 950 140" stroke="#94a3b8" stroke-width="2" stroke-dasharray="7,4" fill="none"/>
-<path d="M 895 860 L 895 740 L 950 740" stroke="#94a3b8" stroke-width="2" stroke-dasharray="7,4" fill="none"/>
-<text x="700" y="852" font-size="8" fill="#94a3b8">3.3V (S1) → J2-25/28</text>
+  <rect x="1384" y="438" width="132" height="44" rx="5" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+  <text x="1450" y="457" text-anchor="middle" class="pin">Фаза B: V1 ── V2</text>
+  <text x="1450" y="472" text-anchor="middle" class="pin-m">синий • ~25 мОм</text>
 
-<circle cx="935" cy="512" r="5" fill="#fb7185"/>
-<circle cx="945" cy="560" r="5" fill="#fb7185"/>
+  <rect x="1384" y="498" width="132" height="44" rx="5" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+  <text x="1450" y="517" text-anchor="middle" class="pin">Фаза C: W1 ── W2</text>
+  <text x="1450" y="532" text-anchor="middle" class="pin-m">зелёный • ~30 мОм</text>
 
-<!-- 12 PWM → ЛА (подпись; щупы с пинов PWM) -->
-<text x="262" y="470" font-size="8" fill="#a78bfa">12× PWM → D0–D11 (щупы с пинов)</text>
+  <text x="1450" y="568" text-anchor="middle" class="pin-m">L_φ ≈ 136 мкГн (1 кГц)</text>
+  <text x="1450" y="584" text-anchor="middle" class="pin-m">Вал → магнит AS5048A</text>
 
-<!-- DC-link клеммы -->
-<path d="M 1290 100 L 1360 100" stroke="#94a3b8" stroke-width="2"/>
-<path d="M 1290 190 L 1360 190" stroke="#64748b" stroke-width="2"/>
-<path d="M 1290 650 L 1360 650" stroke="#94a3b8" stroke-width="2"/>
-<path d="M 1290 720 L 1360 720" stroke="#64748b" stroke-width="2"/>
+  <!-- ====================================================================== -->
+  <!-- WIRES                                                                  -->
+  <!-- ====================================================================== -->
+  <!-- INA240 -> Nucleo ADC -->
+  <line x1="396" y1="176" x2="466" y2="176" class="w-adc" marker-end="url(#arr-g)"/>
+  <text x="431" y="170" text-anchor="middle" class="net" fill="#15803d">Ia</text>
 
-<!-- Выходы Inv1 → двигатель (через CT) -->
-<path d="M 1290 300 L 1510 300 L 1510 410" stroke="#34d399" stroke-width="2" fill="none"/>
-<path d="M 1290 340 L 1545 340 L 1545 410" stroke="#34d399" stroke-width="2" fill="none"/>
-<path d="M 1290 380 L 1580 380 L 1580 410" stroke="#34d399" stroke-width="2" fill="none"/>
+  <line x1="396" y1="252" x2="466" y2="252" class="w-adc" marker-end="url(#arr-g)"/>
+  <text x="431" y="246" text-anchor="middle" class="net" fill="#15803d">Ib</text>
 
-<!-- Выходы Inv2 → двигатель -->
-<path d="M 1290 860 L 1340 860 L 1510 860 L 1510 550" stroke="#34d399" stroke-width="2" fill="none"/>
-<path d="M 1290 900 L 1340 900 L 1545 900 L 1545 550" stroke="#34d399" stroke-width="2" fill="none"/>
-<path d="M 1290 940 L 1340 940 L 1580 940 L 1580 550" stroke="#34d399" stroke-width="2" fill="none"/>
+  <line x1="396" y1="328" x2="466" y2="328" class="w-adc" marker-end="url(#arr-g)"/>
+  <text x="431" y="322" text-anchor="middle" class="net" fill="#15803d">Ic</text>
 
-<!-- питание MCU 3.3V -->
-<path d="M 540 720 L 540 705 L 640 705 L 640 680" stroke="#34d399" stroke-width="2" fill="none"/>
-<text x="570" y="695" font-size="8" fill="#64748b">3.3V</text>
+  <line x1="396" y1="404" x2="466" y2="404" class="w-adc" marker-end="url(#arr-g)"/>
+  <text x="431" y="398" text-anchor="middle" class="net" fill="#15803d">Iобщ</text>
+
+  <!-- AS5048A -> PA15 -->
+  <line x1="410" y1="536" x2="467" y2="536" class="w-enc"/>
+  <text x="438" y="530" text-anchor="middle" class="net" fill="#6d28d9">PWM</text>
+
+  <!-- Hall (optional dashed) -> PA11/PA12/PB8 -->
+  <line x1="410" y1="676" x2="467" y2="676" class="w-hall"/>
+  <line x1="410" y1="696" x2="467" y2="696" class="w-hall"/>
+  <line x1="410" y1="716" x2="467" y2="716" class="w-hall"/>
+
+  <!-- Nucleo TIM1 -> STEVAL #1 -->
+  <line x1="872" y1="168" x2="994" y2="168" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="194" x2="994" y2="194" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="220" x2="994" y2="220" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="246" x2="994" y2="246" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="272" x2="994" y2="272" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="298" x2="994" y2="298" class="w-pwm1" marker-end="url(#arr-o)"/>
+  <text x="934" y="162" text-anchor="middle" class="net" fill="#d97706">TIM1 CH1..3 / 1N..3N</text>
+
+  <!-- SD1 -> PB12 -->
+  <line x1="996" y1="346" x2="874" y2="346" class="w-sd" marker-end="url(#arr-r)"/>
+  <text x="934" y="340" text-anchor="middle" class="net" fill="#dc2626">SD1 (act-low)</text>
+
+  <!-- VBUS J2-14 -> PC4 -->
+  <line x1="996" y1="396" x2="874" y2="396" class="w-vbus" marker-end="url(#arr-b)"/>
+  <text x="934" y="390" text-anchor="middle" class="net" fill="#0284c7">VBUS (1:125)</text>
+
+  <!-- Nucleo TIM8 -> STEVAL #2 -->
+  <line x1="872" y1="580" x2="994" y2="580" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="606" x2="994" y2="606" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="632" x2="994" y2="632" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="658" x2="994" y2="658" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="684" x2="994" y2="684" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <line x1="872" y1="710" x2="994" y2="710" class="w-pwm2" marker-end="url(#arr-o)"/>
+  <text x="934" y="574" text-anchor="middle" class="net" fill="#b45309">TIM8 CH1..3 / 1N..3N</text>
+
+  <!-- SD2 -> PD2 -->
+  <line x1="996" y1="756" x2="874" y2="756" class="w-sd" marker-end="url(#arr-r)"/>
+  <text x="934" y="750" text-anchor="middle" class="net" fill="#dc2626">SD2 (act-low)</text>
+
+  <!-- Power wires STEVAL #1 -> Shunts -> Motor -->
+  <path d="M 1304 178 L 1334 178 L 1334 392 L 1384 392" class="w-hi"/>
+  <path d="M 1304 228 L 1344 228 L 1344 452 L 1384 452" class="w-hi"/>
+  <path d="M 1304 278 L 1354 278 L 1354 512 L 1384 512" class="w-hi"/>
+  <rect x="1312" y="198" width="48" height="16" rx="3" fill="#dcfce7" stroke="#15803d" stroke-width="1"/>
+  <text x="1336" y="210" text-anchor="middle" font-size="8.5" font-weight="700" fill="#166534">Rsh 3мОм</text>
+
+  <!-- Power wires STEVAL #2 -> Motor -->
+  <path d="M 1304 608 L 1334 608 L 1334 408 L 1384 408" class="w-hi"/>
+  <path d="M 1304 658 L 1344 658 L 1344 468 L 1384 468" class="w-hi"/>
+  <path d="M 1304 708 L 1354 708 L 1354 528 L 1384 528" class="w-hi"/>
 </svg>
-
-<div class="legend">
-  <div class="lg"><span class="sw" style="background:#fbbf24"></span>PWM (TIM1/TIM8 → J2)</div>
-  <div class="lg"><span class="sw" style="background:#22d3ee"></span>ADC/измерения (I1, I2, Ires, VBUS)</div>
-  <div class="lg"><span class="sw" style="background:#fb7185"></span>EM_STOP</div>
-  <div class="lg"><span class="sw" style="background:#a78bfa"></span>ЛА / энкодер</div>
-  <div class="lg"><span class="sw" style="background:#34d399"></span>UART / USB / силовые выходы</div>
-  <div class="lg"><span class="sw" style="background:#94a3b8"></span>питание / DC-link / 3.3V логики</div>
-  <div class="lg"><span class="sw" style="background:#fb923c"></span>триггер</div>
-</div>
-
-<div class="note">
-  <b>Примечания:</b><br>
-  1. <b>SD-защита (прямая, e600d53):</b> MCU — только слушатель (AF-вход без подтяжки, никогда не драйвит SD). SD=0 → аппаратный BKIN → MOE=0 (даже при зависшем CPU). ПО-латч — центральный PROTECT fault; сброс только явным <b>f</b> при SD high. Приёмка — OEW_SD_CHECKLIST.md (T1–T4, no-HV).<br>
-  2. <b>DC-link:</b> общий для двух инверторов; на время no-HV-тестов физически отсоединён.<br>
-  3. <b>3.3V логики плат (развязка внесена):</b> J2-25/28 обоих модулей — от <b>отдельного источника</b> (GND общий с Nucleo), НЕ от шины Nucleo. Ключ <b>S1</b> — снятие 3.3V при живом MCU (T4').<br>
-  4. <b>Токовые каналы (подтверждено пользователем):</b> I1 (PA0) — ОУ шунта DC-link Inv1 (дублирован на J2 pin 15/17/19), I2 (PA1) — шунт Inv2, Ires (PA6) — CT, через который продеты 3 провода фаз A/B/C <b>от Inv1</b> (нулевой ток iz OEW). Канал-правило: для статических тестов — шунт НЕ модулирующего инвертора.<br>
-  6. <b>ЛА:</b> D0–D11 = 12 PWM (PWMTab.CHANNELS), D13 = PB6 sync; лимит 8 МГц, буфер ≈0.16 с.
-</div>
 </div>
 </body>
 </html>
