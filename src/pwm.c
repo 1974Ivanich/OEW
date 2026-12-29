@@ -433,8 +433,15 @@ void PWM_SetPhaseOutputs(int16_t mu, int16_t mv, int16_t mw, uint8_t phase_mask)
         TIM1->CCR3 = mid;
         TIM8->CCR3 = mid;
     }
-    TIM1->CCER = ccer;
-    TIM8->CCER = ccer;
+    if (TIM1->CCER != ccer || TIM8->CCER != ccer) {
+        /* Break-before-make: turn off newly inactive phase on both bridges
+         * before enabling the incoming phase; skip writes within a sector. */
+        TIM1->CCER &= ccer;
+        TIM8->CCER &= ccer;
+        __DSB();
+        TIM1->CCER = ccer;
+        TIM8->CCER = ccer;
+    }
     __DMB();
 }
 

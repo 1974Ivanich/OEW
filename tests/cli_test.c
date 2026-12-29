@@ -285,6 +285,44 @@ static int mapcap(const char *line)
     return 0;
 }
 
+static int bldc6_running_flag = 0;
+static int bldc6_start_rc = 0;
+static int32_t bldc6_last_fe = 0;
+static uint16_t bldc6_last_duty = 0u;
+static int32_t bldc6_last_ilim = 0;
+static int8_t bldc6_last_dir = 1;
+static int bldc6_stop_calls = 0;
+
+static int bldc6_start_ol_mock(int32_t fe_hz, uint16_t duty_permille)
+{
+    bldc6_last_fe = fe_hz; bldc6_last_duty = duty_permille;
+    if (bldc6_start_rc == 0) bldc6_running_flag = 1;
+    return bldc6_start_rc;
+}
+static int bldc6_start_enc_mock(uint16_t duty_permille)
+{
+    bldc6_last_duty = duty_permille;
+    if (bldc6_start_rc == 0) bldc6_running_flag = 1;
+    return bldc6_start_rc;
+}
+static void bldc6_stop_mock(void) { bldc6_running_flag = 0; bldc6_stop_calls++; }
+static int bldc6_is_running_mock(void) { return bldc6_running_flag; }
+static int bldc6_set_duty_mock(uint16_t d) { bldc6_last_duty = d; return 0; }
+static int bldc6_set_fe_mock(int32_t f) { bldc6_last_fe = f; return (f >= 1 && f <= 60) ? 0 : -1; }
+static int bldc6_set_ilim_mock(int32_t m) { bldc6_last_ilim = m; return (m >= 500 && m <= 20000) ? 0 : -1; }
+static int bldc6_set_dir_mock(int8_t d) { if (bldc6_running_flag) return -1; bldc6_last_dir = d; return 0; }
+static void bldc6_status_mock(CLI_Bldc6Status *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->running = (uint8_t)bldc6_running_flag;
+    out->direction = bldc6_last_dir;
+    out->target_duty_permille = bldc6_last_duty;
+    out->eff_duty_permille = bldc6_last_duty;
+    out->target_fe_hz = bldc6_last_fe;
+    out->cur_fe_hz = bldc6_last_fe;
+    out->i_limit_ma = bldc6_last_ilim;
+}
+
 int main(void)
 {
     CLI_Ops o = {
@@ -306,7 +344,12 @@ int main(void)
         .trig_high = trig, .trig_low = trig, .encoder_status = enc,
         .autotune_run = at_run, .autotune_abort_set = at_abort, .autotune_print_curve = at_void, .autotune_print_params = at_void,
         .autotune_print_stats = at_void, .autotune_calc_pi = at_pi, .autotune_last_pi = at_last,
-        .motor_get = motor_get, .motor_set = motor_set, .mapcap_command = mapcap
+        .motor_get = motor_get, .motor_set = motor_set, .mapcap_command = mapcap,
+        .bldc6_start_ol = bldc6_start_ol_mock, .bldc6_start_enc = bldc6_start_enc_mock,
+        .bldc6_stop = bldc6_stop_mock, .bldc6_is_running = bldc6_is_running_mock,
+        .bldc6_set_duty = bldc6_set_duty_mock, .bldc6_set_fe = bldc6_set_fe_mock,
+        .bldc6_set_ilim = bldc6_set_ilim_mock, .bldc6_set_dir = bldc6_set_dir_mock,
+        .bldc6_status = bldc6_status_mock
     };
     CLI_State s = {0};
     int rc;
@@ -510,6 +553,29 @@ int main(void)
     reset_output(); rc = CLI_ProcessLine("mapcap build=7", &o, &s); expect_uart("mapcap build adapter", rc, 1, "@MAP:READY:records=0:rows=0\r\n> ");
     reset_output(); rc = CLI_ProcessLine("mapcap abort", &o, &s); expect_uart("mapcap abort adapter", rc, 1, "@MC:ABORT:rc=0\r\n> ");
         reset_output(); rc = CLI_ProcessLine("mapcap status", &o, &s); expect_uart("mapcap status adapter", rc, 1, "@MC:STATUS:state=0:term=0:cap=0:frames=0:dropped=0:periods=0:avail=0:detail=0:raw_vbus=0:vbus_mv=0:i1_ma=0:i2_ma=0:adc_status=0:sector=0:window=0\r\n> ");
+
+    /* --- b6: 6-step BLDC commands and bldc6_busy() guards --- */
+    bldc6_running_flag = 0; bldc6_start_rc = 0; bldc6_stop_calls = 0;
+    reset_output(); rc = CLI_ProcessLine("b6 ilim 2000", &o, &s); expect_uart("b6 ilim", rc, 1, "@BLDC6:ILIM:OK:2000mA\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 dir -1", &o, &s); expect_uart("b6 dir", rc, 1, "@BLDC6:DIR:OK:-1\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 ol 2 2", &o, &s); expect_uart("b6 ol start", rc, 1, "@BLDC6:START:OK:mode=OL:fe=2:duty=2%\r\n> ");
+    check("b6 ol running", bldc6_running_flag == 1 && bldc6_last_fe == 2 && bldc6_last_duty == 20u);
+    reset_output(); rc = CLI_ProcessLine("b6?", &o, &s); expect_uart("b6?", rc, 1, "@BLDC6:RUN=1:MODE=0:STATE=0:SEC=0:MASK=0:DIR=-1:DUTY=20/20:FE=2/2:ILIM=2000:IPK=0:FAIL=0\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("al", &o, &s); expect_uart("al blocked by b6", rc, 1, "err: stop FOC/Vf first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("al off", &o, &s); expect_uart("al off blocked by b6", rc, 1, "err: stop FOC/Vf first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("pp=3", &o, &s); expect_uart("pp blocked by b6", rc, 1, "err: stop FOC/Vf first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("irot", &o, &s); expect_uart("irot blocked by b6", rc, 1, "err: stop BLDC (b6 stop) first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("svc=500,500,500,10", &o, &s); expect_uart("svc blocked by b6", rc, 1, "err: stop BLDC (b6 stop) first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("pv=50,10", &o, &s); expect_uart("pv blocked by b6", rc, 1, "err: stop BLDC (b6 stop) first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("hold=50,10", &o, &s); expect_uart("hold blocked by b6", rc, 1, "err: stop BLDC (b6 stop) first\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 dir 1", &o, &s); expect_uart("b6 dir blocked while running", rc, 1, "err: dir must be 1 or -1 while stopped\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 d 3", &o, &s); expect_uart("b6 d", rc, 1, "@BLDC6:DUTY:OK:3%\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 f 5", &o, &s); expect_uart("b6 f", rc, 1, "@BLDC6:FE:OK:5Hz\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("b6 stop", &o, &s); expect_uart("b6 stop", rc, 1, "@BLDC6:STOPPED\r\n> ");
+    check("b6 stopped", bldc6_running_flag == 0 && bldc6_stop_calls >= 1);
+    reset_output(); rc = CLI_ProcessLine("b6 enc 2", &o, &s); expect_uart("b6 enc start", rc, 1, "@BLDC6:START:OK:mode=ENC:duty=2%\r\n> ");
+    reset_output(); rc = CLI_ProcessLine("0", &o, &s); expect_dbg("0 stops b6", rc, 1, "FOC stopped\r\n> ");
+    check("0 cleared b6", bldc6_running_flag == 0);
 
     reset_output(); rc = CLI_ProcessLine("unknown", &o, &s); expect_uart("unknown", rc, 0, "unknown\r\n> ");
     check("null args", CLI_ProcessLine(0, &o, &s) == -1 && CLI_ProcessLine("a", 0, &s) == -1 && CLI_ProcessLine("a", &o, 0) == -1);
