@@ -196,7 +196,8 @@ int BLDC6_StartEncoder(uint16_t duty_permille)
 
 void BLDC6_Stop(void)
 {
-    stop_with_reason((Bldc6FailReason)g_fail_reason);
+    stop_with_reason(PROTECT_IsFault() ? BLDC6_FAIL_FAULT
+                                       : (Bldc6FailReason)g_fail_reason);
 }
 
 int BLDC6_IsRunning(void)
@@ -211,6 +212,11 @@ void BLDC6_RunFrame(const AdcFrame *frame)
     uint8_t next_sector;
 
     if (g_running == 0u || frame == 0) {
+        return;
+    }
+    if (frame->status != ADC_FRAME_VALID) {
+        /* Administrative/service frames (NOT_ARMED, SERVICE_BUSY, ...) are
+         * not measured phase currents: do not advance commutation on them. */
         return;
     }
     if (PROTECT_IsFault()) {

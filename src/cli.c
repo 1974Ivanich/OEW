@@ -21,9 +21,15 @@ static void send_fault_status(const CLI_Ops *ops, int status)
                       status, (unsigned)e1, (unsigned)e2);
 }
 
+static int bldc6_busy(const CLI_Ops *ops)
+{
+    return ops->bldc6_is_running != 0 && ops->bldc6_is_running();
+}
+
 static int8_t run_at(const CLI_Ops *ops, CLI_AutotuneKind kind, uint8_t reset_abort)
 {
     int8_t rc;
+    if (bldc6_busy(ops)) return -1;
     if (reset_abort && ops->autotune_abort_set != 0) ops->autotune_abort_set(0u);
     if (ops->adc_irq_disable != 0) ops->adc_irq_disable();
     rc = ops->autotune_run != 0 ? ops->autotune_run(kind) : -1;
@@ -151,7 +157,7 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
          */
         /* Guard on control loops, not MOE: the align aperture raises MOE
          * itself, so a repeated `al` must still work. */
-        if (ops->foc_is_running() || ops->vf_is_running()) {
+        if (ops->foc_is_running() || ops->vf_is_running() || bldc6_busy(ops)) {
             send_text(ops, "err: stop FOC/Vf first\r\n> ");
         } else if (ops->pwm_align_start == 0 || ops->pwm_align_set_vector == 0 ||
                    ops->pwm_align_stop == 0) {
@@ -184,7 +190,7 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
     } else if (strcmp(line, "al off") == 0) {
         /* Explicit stop of the align aperture session: the vector must
          * not stay energized between operator commands. */
-        if (ops->foc_is_running() || ops->vf_is_running()) {
+        if (ops->foc_is_running() || ops->vf_is_running() || bldc6_busy(ops)) {
             send_text(ops, "err: stop FOC/Vf first\r\n> ");
         } else if (ops->pwm_align_stop == 0) {
             send_text(ops, "err: al unsupported\r\n> ");
@@ -353,7 +359,7 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
                         (unsigned long)r[6],(unsigned long)r[7],(unsigned long)r[8],(unsigned long)r[9],(unsigned long)r[10],(unsigned long)r[11],(unsigned long)r[12]);
     } else if (sscanf(line, "pp=%u", &u1) == 1) {
         if (u1 < 1u || u1 > 24u) send_text(ops, "err: pole pairs must be 1..24\r\n> ");
-        else if (ops->foc_is_running() || ops->vf_is_running()) send_text(ops, "err: stop FOC/Vf first\r\n> ");
+        else if (ops->foc_is_running() || ops->vf_is_running() || bldc6_busy(ops)) send_text(ops, "err: stop FOC/Vf first\r\n> ");
         else if (ops->foc_set_pole_pairs((uint8_t)u1) == 0) {
             CLI_MotorParams p; ops->motor_get(&p); p.pairs = (int32_t)u1; ops->motor_set(&p);
             ops->send_telem("pole_pairs=%u\r\n> ", u1);
@@ -376,9 +382,13 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
     } else if (strcmp(line, "params") == 0) {
         ops->autotune_print_params(); ops->send_telem("@AP:%d\r\n> ", ops->foc_params_applied());
     } else if (strcmp(line, "irot") == 0 || strcmp(line, "inertia") == 0) {
-        int8_t rc = ops->autotune_run(line[0] == 'i' && line[1] == 'r' ? CLI_AT_IROT : CLI_AT_INERTIA);
-        send_text(ops, rc == 0 ? (line[1] == 'r' ? "@IROT:OK\r\n> " : "@INERTIA:OK\r\n> ") :
-                       (line[1] == 'r' ? "@IROT:FAIL\r\n> " : "@INERTIA:FAIL\r\n> "));
+        if (bldc6_busy(ops)) {
+            send_text(ops, "err: stop BLDC (b6 stop) first\r\n> ");
+        } else {
+            int8_t rc = ops->autotune_run(line[0] == 'i' && line[1] == 'r' ? CLI_AT_IROT : CLI_AT_INERTIA);
+            send_text(ops, rc == 0 ? (line[1] == 'r' ? "@IROT:OK\r\n> " : "@INERTIA:OK\r\n> ") :
+                                      (line[1] == 'r' ? "@IROT:FAIL\r\n> " : "@INERTIA:FAIL\r\n> "));
+        }
     } else if (strcmp(line, "ch") == 0 || strcmp(line, "chu") == 0 || strcmp(line, "chv") == 0 || strcmp(line, "chw") == 0) {
         CLI_AutotuneKind k = strcmp(line, "ch") == 0 ? CLI_AT_CH : (line[2] == 'u' ? CLI_AT_CHU : line[2] == 'v' ? CLI_AT_CHV : CLI_AT_CHW);
         int8_t rc = run_at(ops, k, 0u);
@@ -431,15 +441,19 @@ int CLI_ProcessLine(const char *line, const CLI_Ops *ops, CLI_State *state)
         else ops->send_telem("@MP:ERROR:%d\r\n> ", rc);
     } else if (line[0] == 's' && line[1] == 'v' && line[2] == 'c' && line[3] == '=') {
         int su = 0, sv = 0, sw = 0, sms = 0;
-        if (sscanf(line + 4, "%d,%d,%d,%d", &su, &sv, &sw, &sms) == 4) {
+        if (bldc6_busy(ops)) {
+            send_text(ops, "err: stop BLDC (b6 stop) first\r\n> ");
+        } else if (sscanf(line + 4, "%d,%d,%d,%d", &su, &sv, &sw, &sms) == 4) {
             (void)Autotune_ServiceVector((uint16_t)su, (uint16_t)sv, (uint16_t)sw, (int32_t)sms);
         } else {
             send_text(ops, "err: svc=<u>,<v>,<w>,<ms>\r\n> ");
         }
     } else if (sscanf(line, "pv=%d,%d", &a1, &a2) == 2) {
-        (void)Autotune_ProbeDuty((uint16_t)a1, (int32_t)a2);
+        if (bldc6_busy(ops)) send_text(ops, "err: stop BLDC (b6 stop) first\r\n> ");
+        else (void)Autotune_ProbeDuty((uint16_t)a1, (int32_t)a2);
     } else if (sscanf(line, "hold=%d,%d", &a1, &a2) == 2) {
-        (void)Autotune_HoldVector((uint16_t)a1, (int32_t)a2);
+        if (bldc6_busy(ops)) send_text(ops, "err: stop BLDC (b6 stop) first\r\n> ");
+        else (void)Autotune_HoldVector((uint16_t)a1, (int32_t)a2);
     } else if (sscanf(line, "trm=%d", &a1) == 1) {
         CLI_MotorParams p;
         ops->motor_get(&p);

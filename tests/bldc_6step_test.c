@@ -256,6 +256,42 @@ static void test_current_limit_throttle_and_trip(void)
     assert(st.fail_reason == BLDC6_FAIL_CURRENT_LIMIT);
 }
 
+static void test_admin_frames_do_not_advance_and_fault_reason_on_stop(void)
+{
+    AdcFrame frame;
+    Bldc6Status st;
+    uint32_t i;
+
+    memset(&frame, 0, sizeof(frame));
+    frame.status = ADC_FRAME_VALID;
+
+    reset_mocks();
+    assert(BLDC6_StartOpenLoop(5, 50u) == BLDC6_START_OK);
+    BLDC6_GetStatus(&st);
+    assert(st.cur_fe_hz == 1);
+
+    /* Administrative frames must not advance the open-loop ramp/sector. */
+    frame.status = ADC_FRAME_NOT_ARMED;
+    for (i = 0u; i < 600u; ++i) BLDC6_RunFrame(&frame);
+    BLDC6_GetStatus(&st);
+    assert(st.cur_fe_hz == 1);
+    assert(st.running == 1u);
+    frame.status = ADC_FRAME_SERVICE_BUSY;
+    BLDC6_RunFrame(&frame);
+    assert(BLDC6_IsRunning() == 1);
+
+    BLDC6_Stop();
+    assert(!BLDC6_IsRunning());
+
+    /* Stop under an active PROTECT fault reports FAIL_FAULT, not FAIL_NONE. */
+    mock_fault = 1;
+    BLDC6_Stop();
+    BLDC6_GetStatus(&st);
+    assert(st.running == 0u);
+    assert(st.fail_reason == BLDC6_FAIL_FAULT);
+    mock_fault = 0;
+}
+
 int main(void)
 {
     test_sector_patterns();
@@ -263,6 +299,7 @@ int main(void)
     test_open_loop_forward_and_reverse();
     test_encoder_align_and_commutation();
     test_current_limit_throttle_and_trip();
+    test_admin_frames_do_not_advance_and_fault_reason_on_stop();
     printf("bldc_6step_test: ALL PASS\n");
     return 0;
 }
