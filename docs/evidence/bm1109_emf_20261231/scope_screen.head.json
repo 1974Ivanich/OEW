@@ -1,0 +1,84 @@
+{
+ "TIMEBASE": {
+  "SCALE": "2.0ms",
+  "HOFFSET": 0
+ },
+ "SAMPLE": {
+  "FULLSCREEN": 1520,
+  "SLOWMOVE": -1,
+  "DATALEN": 1520,
+  "SAMPLERATE": "(250kSa/s)",
+  "TYPE": "SAMPle",
+  "DEPMEM": "10K"
+ },
+ "CHANNEL": [
+  {
+   "NAME": "CH1",
+   "DISPLAY": "ON",
+   "Current_Rate": 10000.0,
+   "Current_Ratio": 3.125,
+   "Measure_Current_Switch": "OFF",
+   "COUPLING": "DC",
+   "PROBE": "1X",
+   "SCALE": "2.00V",
+   "OFFSET": 0,
+   "FREQUENCE": 51.82774,
+   "INVERSE": "OFF"
+  },
+  {
+   "NAME": "CH2",
+   "DISPLAY": "ON",
+   "Current_Rate": 10000.0,
+   "Current_Ratio": 3.125,
+   "Measure_Current_Switch": "OFF",
+   "COUPLING": "DC",
+   "PROBE": "1X",
+   "SCALE": "2.00V",
+   "OFFSET": 0,
+   "FREQUENCE": 51.82774,
+   "INVERSE": "OFF"
+  },
+  {
+   "NAME": "CH3",
+   "DISPLAY": "ON",
+   "Current_Rate": 10000.0,
+   "Current_Ratio": 3.125,
+   "Measure_Current_Switch": "OFF",
+   "COUPLING": "DC",
+   "PROBE": "1X",
+   "SCALE": "2.00V",
+   "OFFSET": -1,
+   "FREQUENCE": 51.82774,
+   "INVERSE": "OFF"
+  },
+  {
+   "NAME": "CH4",
+   "DISPLAY": "OFF",
+   "Current_Rate": 10000.0,
+   "Current_Ratio": 0.001562,
+   "Measure_Current_Switch": "OFF",
+   "COUPLING": "DC",
+   "PROBE": "1X",
+   "SCALE": "1.00mV",
+   "OFFSET": 0,
+   "FREQUENCE": 51.82774,
+   "INVERSE": "OFF"
+  }
+ ],
+ "DATATYPE": "SCREEN",
+ "RUNSTATUS": "STOP",
+ "IDN": "OWON,TAO3104A,2306027,V3.0.0",
+ "MODEL": "510401102",
+ "Trig": {
+  "Mode": "SINGle",
+  "Type": "EDGE",
+  "Items": {
+   "Channel": "CH3",
+   "Level": "0.00mV",
+   "Edge": "RISE",
+   "Coupling": "DC",
+   "HoldOff": "100ns"
+  },
+  "Sweep": "AUTO"
+ }
+}

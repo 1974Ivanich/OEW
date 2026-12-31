@@ -1,0 +1,183 @@
+{
+ "label": "resnap_2v",
+ "mode": "SCREEN",
+ "frame_layout": {
+  "mode": "SCREEN",
+  "samples": 1520,
+  "pair_packed": true,
+  "pixels": 760,
+  "dt_s": 4e-05,
+  "sample_dt_s": 2e-05,
+  "span_s": 0.030400000000000003,
+  "time_of_sample": "(i//2)*dt_s"
+ },
+ "dt_s": 4e-05,
+ "captured_at_unix": 1798717823.5196068,
+ "zero_code_override": null,
+ "scale_mode": "auto",
+ "tol_codes": 3.0,
+ "measurements": {
+  "CH1": {
+   "pkpk": 14.22,
+   "max": 7.022,
+   "min": -7.195,
+   "period": null,
+   "frequency": null,
+   "source": "text"
+  },
+  "CH2": {
+   "pkpk": 14.48,
+   "max": 7.519,
+   "min": -6.959,
+   "period": null,
+   "frequency": null,
+   "source": "text"
+  },
+  "CH3": {
+   "pkpk": 14.5,
+   "max": 7.147,
+   "min": -7.357,
+   "period": 0.019,
+   "frequency": 52.63,
+   "source": "text"
+  }
+ },
+ "channels": {
+  "CH1": {
+   "zero_code": 127.55801687763713,
+   "zero_code_source": "measurement_min",
+   "v_per_code": 0.08033898305084747,
+   "v_per_code_nominal": 0.08,
+   "scale_mode": "fit",
+   "code_low": 38.0,
+   "code_high": 215.0,
+   "vmin_tool": -7.195000000000001,
+   "vmax_tool": 7.025000000000001,
+   "vpp_tool": 14.220000000000002,
+   "pkpk_scope": 14.22,
+   "max_scope": 7.022,
+   "min_scope": -7.195,
+   "period_scope": null,
+   "frequency_scope": null,
+   "code_encoding": "twos_complement",
+   "selfcheck": {
+    "vmin": {
+     "tool_v": -7.195000000000001,
+     "scope_v": -7.195,
+     "err_v": -8.881784197001252e-16,
+     "err_codes": -1.1055385392891852e-14,
+     "ok": true
+    },
+    "vmax": {
+     "tool_v": 7.025000000000001,
+     "scope_v": 7.022,
+     "err_v": 0.003000000000001002,
+     "err_codes": 0.0373417721519112,
+     "ok": true
+    },
+    "vpp": {
+     "tool_v": 14.220000000000002,
+     "scope_v": 14.22,
+     "err_v": 1.7763568394002505e-15,
+     "err_codes": 2.2110770785783704e-14,
+     "ok": true
+    },
+    "verdict": "PASS",
+    "tol_codes": 3.0,
+    "zero_code_source": "measurement_min",
+    "scale_mode": "fit"
+   }
+  },
+  "CH2": {
+   "zero_code": 127.50690607734806,
+   "zero_code_source": "measurement_min",
+   "v_per_code": 0.08044444444444444,
+   "v_per_code_nominal": 0.08,
+   "scale_mode": "fit",
+   "code_low": 41.0,
+   "code_high": 221.0,
+   "vmin_tool": -6.959,
+   "vmax_tool": 7.521,
+   "vpp_tool": 14.48,
+   "pkpk_scope": 14.48,
+   "max_scope": 7.519,
+   "min_scope": -6.959,
+   "period_scope": null,
+   "frequency_scope": null,
+   "code_encoding": "twos_complement",
+   "selfcheck": {
+    "vmin": {
+     "tool_v": -6.959,
+     "scope_v": -6.959,
+     "err_v": 0.0,
+     "err_codes": 0.0,
+     "ok": true
+    },
+    "vmax": {
+     "tool_v": 7.521,
+     "scope_v": 7.519,
+     "err_v": 0.0019999999999997797,
+     "err_codes": 0.024861878453035936,
+     "ok": true
+    },
+    "vpp": {
+     "tool_v": 14.48,
+     "scope_v": 14.48,
+     "err_v": 0.0,
+     "err_codes": 0.0,
+     "ok": true
+    },
+    "verdict": "PASS",
+    "tol_codes": 3.0,
+    "zero_code_source": "measurement_min",
+    "scale_mode": "fit"
+   }
+  },
+  "CH3": {
+   "zero_code": 126.8356551724138,
+   "zero_code_source": "measurement_min",
+   "v_per_code": 0.08011049723756906,
+   "v_per_code_nominal": 0.08,
+   "scale_mode": "fit",
+   "code_low": 35.0,
+   "code_high": 216.0,
+   "vmin_tool": -7.357,
+   "vmax_tool": 7.143,
+   "vpp_tool": 14.5,
+   "pkpk_scope": 14.5,
+   "max_scope": 7.147,
+   "min_scope": -7.357,
+   "period_scope": 0.019,
+   "frequency_scope": 52.63,
+   "code_encoding": "twos_complement",
+   "selfcheck": {
+    "vmin": {
+     "tool_v": -7.357,
+     "scope_v": -7.357,
+     "err_v": 0.0,
+     "err_codes": 0.0,
+     "ok": true
+    },
+    "vmax": {
+     "tool_v": 7.143,
+     "scope_v": 7.147,
+     "err_v": -0.004000000000000448,
+     "err_codes": -0.04993103448276421,
+     "ok": true
+    },
+    "vpp": {
+     "tool_v": 14.5,
+     "scope_v": 14.5,
+     "err_v": 0.0,
+     "err_codes": 0.0,
+     "ok": true
+    },
+    "verdict": "PASS",
+    "tol_codes": 3.0,
+    "zero_code_source": "measurement_min",
+    "scale_mode": "fit"
+   }
+  }
+ },
+ "note": "time_s is the pixel time on pair-packed SCREEN frames (both samples of a pixel share it); use --depmem for uniform 1 us samples; a channel whose frame arrived in two's complement is shifted +128 (XOR 0x80) onto the unsigned code axis and flagged code_encoding=twos_complement"
+}
