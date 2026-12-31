@@ -36,6 +36,10 @@ import inspect  # noqa: E402  (after importorskip by design)
 
 import csv  # noqa: E402  (after importorskip by design)
 
+import json  # noqa: E402  (after importorskip by design)
+
+import sys  # noqa: E402  (after importorskip by design)
+
 import tools.tao3104a_cap as cap  # noqa: E402  (after importorskip by design)
 from tools.tao3104a_cap import (  # noqa: E402  (after importorskip by design)
     CODE_0V,
@@ -55,6 +59,7 @@ from tools.tao3104a_cap import (  # noqa: E402  (after importorskip by design)
     time_axis,
     to_volts,
     unit,
+    unwrap_frame_codes,
     volts_per_code,
 )
 
@@ -341,6 +346,52 @@ def test_robust_levels_ignore_single_sample_glitches():
         robust_levels(np.array([]))
 
 
+# ---- two's-complement frames (live 2026-12-31) -----------------------------
+# CH1 of that SCREEN session (5 V/div, 1X, DC, 10 ms/div, 52.5 Hz three-phase
+# set) arrived as signed int8 - 0xFF is -1, 0 V at code 0 - while CH2/CH3
+# arrived unsigned around their own zero codes. Decoded as unsigned the same
+# bytes span the whole 0..255 range (wrap 0 <-> 255) and the instrument-anchored
+# calibration fails selfcheck by +36.3 V on MAX/PKPK.
+CH1_SIGNED_5V = {'NAME': 'CH1', 'DISPLAY': 'ON', 'COUPLING': 'DC', 'PROBE': '1X',
+                 'SCALE': '5V', 'OFFSET': -1}
+CH1_SIGNED_MEAS = {'pkpk': 14.47, 'max': 7.35, 'min': -7.119,
+                   'period': 0.01907, 'frequency': 52.45}
+CH1_SIGNED_SINE = np.mod(
+    np.round(36.5 * np.sin(2 * np.pi * np.arange(1520) / 190.0)), 256.0)
+
+
+def test_signed_ch1_frame_is_brought_onto_the_unsigned_axis():
+    codes, encoding = unwrap_frame_codes(CH1_SIGNED_SINE, CH1_SIGNED_5V,
+                                          CH1_SIGNED_MEAS)
+    assert encoding == 'twos_complement'
+    assert codes.min() >= 0.0 and codes.max() <= 255.0
+    low, high = robust_levels(codes)
+    assert (low, high) == pytest.approx((92.0, 164.0), abs=1.0)   # 0 V near 128
+    z, info = calibrate_zero_code(codes, CH1_SIGNED_5V, CH1_SIGNED_MEAS)
+    chk = selfcheck(info)
+    assert chk['verdict'] == 'PASS'
+    assert z == pytest.approx(127.4, abs=1.0)
+    assert info['vmin_tool'] == pytest.approx(-7.119, abs=0.05)
+    assert info['vmax_tool'] == pytest.approx(+7.35, abs=0.05)
+
+
+def test_unsigned_decode_of_the_same_frame_fails_selfcheck():
+    # the defect the unwrap removes: 255 codes of span vs 14.47 V of PKPK
+    _, info = calibrate_zero_code(CH1_SIGNED_SINE, CH1_SIGNED_5V,
+                                  CH1_SIGNED_MEAS)
+    assert selfcheck(info)['verdict'] == 'WARN'
+
+
+def test_unsigned_frames_are_left_untouched():
+    codes, encoding = unwrap_frame_codes(LIVE_CODES, CH1_LIVE_SQUARE, LIVE_MEAS)
+    assert encoding == 'unsigned'
+    assert codes.tolist() == LIVE_CODES.tolist()
+    # no readable measurements -> nothing to arbitrate with, never guess
+    same, encoding = unwrap_frame_codes(CH1_SIGNED_SINE, CH1_SIGNED_5V, None)
+    assert encoding == 'unsigned'
+    assert same.tolist() == CH1_SIGNED_SINE.tolist()
+
+
 # ---- selfcheck: the tool must agree with the instrument -------------------
 def test_selfcheck_passes_on_the_live_frame():
     _, info = calibrate_zero_code(LIVE_CODES, CH1_LIVE_SQUARE, LIVE_MEAS)
@@ -573,3 +624,77 @@ def test_codes_sidecar_failure_does_not_abort_capture(tmp_path, monkeypatch,
     err = capsys.readouterr().err
     assert 'WARNING' in err
     assert 'scope_region_0_0.codes.csv' in err
+
+
+# ---- sidecar flags and the --label CLI option --------------------------------
+def head_signed_screen():
+    h = head_500us(dict(CH1_SIGNED_5V))
+    h['TIMEBASE'] = {'SCALE': '10ms', 'HOFFSET': 0}
+    h['SAMPLE'] = {'DATALEN': 1520, 'SAMPLERATE': '(50kSa/s)', 'DEPMEM': '10K'}
+    for name in ('CH2', 'CH3', 'CH4'):
+        h['CHANNEL'].append({'NAME': name, 'DISPLAY': 'OFF', 'COUPLING': 'DC',
+                             'PROBE': '1X', 'SCALE': '5V', 'OFFSET': 0})
+    return h
+
+
+class SignedScope:
+    """Live 2026-12-31 SCREEN shape: CH1 two's complement, other channels off."""
+
+    def identify(self):
+        return 'OWON,TAO3104A,2306027,V3.0.0'
+
+    def head(self, mode='SCREEN'):
+        return head_signed_screen()
+
+    def measure(self, ch):
+        return dict(CH1_SIGNED_MEAS)
+
+    def waveform(self, ch, mode='SCREEN'):
+        return CH1_SIGNED_SINE.copy()
+
+    def close(self):
+        pass
+
+
+def test_capture_flags_the_two_s_complement_channel(tmp_path):
+    out = tmp_path / 'scope_screen.csv'
+    _, _, side = capture_region(SignedScope(), out, '0_0', mode='SCREEN')
+    ch1 = side['channels']['CH1']
+    assert ch1['code_encoding'] == 'twos_complement'
+    assert ch1['selfcheck']['verdict'] == 'PASS'
+    rows = list(csv.reader(open(tmp_path / 'scope_screen.codes.csv',
+                                encoding='utf-8')))[1:]
+    vals = [int(r[1]) for r in rows]
+    assert min(vals) >= 90 and max(vals) <= 166      # shifted onto 0..255 axis
+
+
+def test_measure_sidecar_records_an_unsigned_frame(tmp_path):
+    out = str(tmp_path / 'scope_region_0_0.csv')
+    capture_region(FakeScope(), out, '0_0', mode='DEPMEM')
+    side = json.loads((tmp_path / 'scope_region_0_0.measure.json')
+                      .read_text(encoding='utf-8'))
+    assert side['channels']['CH1']['code_encoding'] == 'unsigned'
+
+
+def test_cli_label_lands_in_the_measure_sidecar(tmp_path, monkeypatch, capsys):
+    out = tmp_path / 'scope_region_0_0.csv'
+    monkeypatch.setattr(cap, 'Scope', SignedScope)
+    monkeypatch.setattr(sys, 'argv', ['tao3104a_cap.py', '--capture',
+                                      '--out', str(out), '--label', '0_0'])
+    assert cap.main() == 0
+    side = json.loads((tmp_path / 'scope_region_0_0.measure.json')
+                      .read_text(encoding='utf-8'))
+    assert side['label'] == '0_0'
+    capsys.readouterr()
+
+
+def test_cli_label_defaults_to_the_out_stem(tmp_path, monkeypatch, capsys):
+    out = tmp_path / 'scope_region_7.csv'
+    monkeypatch.setattr(cap, 'Scope', SignedScope)
+    monkeypatch.setattr(sys, 'argv', ['tao3104a_cap.py', '--capture',
+                                      '--out', str(out)])
+    assert cap.main() == 0
+    side = json.loads((tmp_path / 'scope_region_7.measure.json')
+                      .read_text(encoding='utf-8'))
+    assert side['label'] == 'scope_region_7'
+    capsys.readouterr()

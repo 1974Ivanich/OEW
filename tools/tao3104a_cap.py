@@ -22,8 +22,11 @@ The two frame types are NOT interchangeable (TZ: docs/TZ_TAO3104A_VOLTS_V2.md):
 Volts: 25 codes per division, so one code is SCALE/25 * PROBE. The zero-volt
 code is calibrated per frame against the instrument's own :MEASUrement:CHx:MIN?
 and :MAX? readings (fallback: the legacy CODE_0V constant, flagged in the
-sidecar). Every capture is compared with the instrument's own numbers by
-selfcheck(); --strict turns a mismatch into a non-zero exit.
+sidecar). A channel whose codes arrive in two's complement (live 2026-12-31:
+CH1) is shifted +128 onto the unsigned axis before calibration by
+unwrap_frame_codes() and flagged code_encoding in the sidecar. Every capture
+is compared with the instrument's own numbers by selfcheck(); --strict turns a
+mismatch into a non-zero exit.
 
 The measurement replies arrive in two different framings on the same firmware
 (live 2026-10-05, with and without the echoed command), so
@@ -359,6 +362,44 @@ def robust_levels(codes, pct=0.5):
     return float(np.percentile(a, p)), float(np.percentile(a, 100.0 - p))
 
 
+def unwrap_frame_codes(codes, meta, meas=None, scale_tol=0.05):
+    """Bring a channel's frame onto the unsigned 0..255 code axis.
+
+    Live 2026-12-31 (SN 2306027, V3.0.0, 5 V/div, 1X, DC, 10 ms/div): CH1
+    arrived as signed int8 - byte 0xFF means -1, 0 V at code 0 - while CH2 and
+    CH3 arrived unsigned around their own zero codes. Decoded as unsigned the
+    14.5 Vpp / 52 Hz sine on CH1 spans the whole byte range (0 <-> 255 wrap),
+    so the instrument-anchored calibration put 0 V at code 36.6 and selfcheck
+    failed MAX/PKPK by +36.3 V. Shifted by +128 (XOR 0x80) the same bytes read
+    92..164, a 73-code sine around code 128 - 0.2 V/code nominal.
+
+    Which encoding a frame uses is decided by the instrument's own PKPK, not
+    by the channel name: the candidate whose robust level span turns PKPK into
+    a volts-per-code within scale_tol of SCALE/25*PROBE wins, and unsigned is
+    kept unless it fails that check itself. A frame without readable
+    measurements is returned untouched (selfcheck is UNKNOWN for it anyway).
+    Returns (codes, encoding), encoding is 'unsigned' or 'twos_complement'.
+    """
+    a = np.asarray(codes, dtype=float)
+    v_pp = None if not meas else meas.get('pkpk')
+    if not v_pp or a.size == 0:
+        return a, 'unsigned'
+    k_nom = volts_per_code(meta)
+
+    def fit_miss(c):
+        low, high = robust_levels(c)
+        if high <= low:
+            return None
+        return abs(float(v_pp) / (high - low) / k_nom - 1.0)
+
+    miss_u = fit_miss(a)
+    signed = np.mod(a + 128.0, 256.0)        # int8 -> unsigned axis (XOR 0x80)
+    miss_s = fit_miss(signed)
+    if miss_s is not None and miss_s <= scale_tol and (miss_u is None or miss_u > scale_tol):
+        return signed, 'twos_complement'
+    return a, 'unsigned'
+
+
 def measure_reply_value(raw):
     """Numeric value out of a :MEASUrement:*? reply, or None when there is none.
 
@@ -677,8 +718,12 @@ def capture_region(sc, out, label, include_off=False, measure=True,
             volts[ch] = None
             continue
         codes = sc.waveform(ch, mode=mode)
+        # кадр в двойном дополнении (живьём 31.12.2026 — CH1) приводим к
+        # беззнаковой оси до калибровки; measure.json запоминает, что сделано
+        codes, code_encoding = unwrap_frame_codes(codes, meta, measured.get(ch))
         z, info = calibrate_zero_code(codes, meta, measured.get(ch), zero_code,
                                       scale_mode)
+        info['code_encoding'] = code_encoding
         info['selfcheck'] = selfcheck(info, tol_codes)
         # Пишем подогнанную шкалу, а не номинал панели: иначе якорь по прибору
         # выбрасывается ровно перед записью и любой потребитель кадра наследует
@@ -730,7 +775,9 @@ def capture_region(sc, out, label, include_off=False, measure=True,
                'channels': info_by_ch,
                'note': 'time_s is the pixel time on pair-packed SCREEN frames '
                        '(both samples of a pixel share it); use --depmem for '
-                       'uniform 1 us samples'}
+                       'uniform 1 us samples; a channel whose frame arrived in '
+                       "two's complement is shifted +128 (XOR 0x80) onto the "
+                       'unsigned code axis and flagged code_encoding=twos_complement'}
     (Path(out).with_suffix('.head.json')).write_text(
         json.dumps(h, ensure_ascii=False, indent=1), encoding='utf-8')
     (Path(out).with_suffix('.measure.json')).write_text(
@@ -738,9 +785,9 @@ def capture_region(sc, out, label, include_off=False, measure=True,
     for ch in active:
         info = info_by_ch[ch]
         chk = info['selfcheck']
-        print('  %s selfcheck %s (zero_code=%.2f via %s, scale=%s, k=%.6f V/code)'
+        print('  %s selfcheck %s (zero_code=%.2f via %s, scale=%s, k=%.6f V/code, codes=%s)'
               % (ch, chk['verdict'], info['zero_code'], info['zero_code_source'],
-                 chk['scale_mode'], info['v_per_code']))
+                 chk['scale_mode'], info['v_per_code'], info.get('code_encoding')))
         for key in ('vmin', 'vmax', 'vpp'):
             d = chk.get(key)
             if d is None:
@@ -762,7 +809,7 @@ def cmd_capture(args):
         print('IDN=', sc.identify())
         out = args.out or 'scope_capture.csv'
         h, lay, side = capture_region(
-            sc, out, Path(out).stem, args.include_off,
+            sc, out, args.label or Path(out).stem, args.include_off,
             measure=not args.no_measure,
             mode='DEPMEM' if args.depmem else 'SCREEN',
             zero_code=args.zero_code, scale_mode=args.scale_mode,
@@ -805,7 +852,8 @@ def cmd_campaign(args):
                 time.sleep(args.delay)
             out_csv = str(rd / ('scope_region_%d.csv' % r))
             h, lay, side = capture_region(
-                sc, out_csv, str(r), args.include_off,
+                sc, out_csv, ('%s_%d' % (args.label, r)) if args.label else str(r),
+                args.include_off,
                 measure=not args.no_measure, mode=mode,
                 zero_code=args.zero_code, scale_mode=args.scale_mode,
                 tol_codes=args.tol_codes, strict=args.strict)
@@ -849,6 +897,10 @@ def main():
     p.add_argument('--head', action='store_true')
     p.add_argument('--capture', action='store_true')
     p.add_argument('--out')
+    p.add_argument('--label', default=None,
+                   help='region label written into the .measure.json sidecar '
+                        '(default: the --out file stem; in --campaign mode the '
+                        'region index is appended)')
     p.add_argument('--campaign', action='store_true')
     p.add_argument('--regions', type=int, default=12)
     p.add_argument('--delay', type=float, default=0.0,
