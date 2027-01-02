@@ -8,6 +8,30 @@
 #define ADC_INJ_RISING_EDGE           1u
 #define ADC_DUAL_INJ_SIMULT           (ADC_CCR_DUAL_2 | ADC_CCR_DUAL_0)
 
+/* OEW_ADC_SKIP_IBUS=1 (build-time): канал Ibus ещё не применяется.
+ * Калибровка нуля покрывает только Ia/Ib/Ic; ibus_ma принудительно 0
+ * (raw_ibus в кадрах/телеметрии остаётся сырым). */
+#ifndef OEW_ADC_SKIP_IBUS
+#define OEW_ADC_SKIP_IBUS             0
+#endif
+
+/* OEW_ADC_REG_OVERSAMPLE (build-time, 0=off): аппаратное oversampling регулярной
+ * группы. 16 -> OVSR=011 (16 выборок), сдвиг OVSS=4 -> результат снова 12-бит.
+ * Инжектированная группа (токи в FOC, TIM1_TRGO) не затрагивается.
+ * Время одной regular-выборки: 16 x (640.5+12.5) тактов @42.5 МГц ~ 246 мкс. */
+#ifndef OEW_ADC_REG_OVERSAMPLE
+#define OEW_ADC_REG_OVERSAMPLE        0
+#endif
+
+/* OEW_ADC_OFFSETS_FLASH (build-time, 0=off): сохранять смещения нуля Ia/Ib/Ic(/Ibus)
+ * в последнюю страницу флеша (банк 2, стр. 127 = 0x0807F800, 2 КБ, резерв в
+ * linker.ld) и восстанавливать их при ADC_Init(). Формат: magic 'OEWA', слова
+ * смещений, CRC32. Конфигурация банка: DBANK=1 (dual-bank), RWW: пишем банк 2,
+ * исполняемся из банк 1. */
+#ifndef OEW_ADC_OFFSETS_FLASH
+#define OEW_ADC_OFFSETS_FLASH         0
+#endif
+
 #define ADC_RAW_SAT_LOW               1u
 #define ADC_RAW_SAT_HIGH              4094u
 
@@ -61,6 +85,130 @@ static volatile uint16_t staged_raw_ib;
 static volatile uint16_t staged_raw_ic;
 static volatile uint16_t staged_raw_ibus;
 static volatile uint16_t staged_raw_vbus;
+
+#if OEW_ADC_OFFSETS_FLASH && !defined(ADC_HOST_TEST)
+#ifndef OEW_ADC_OFFSETS_FLASH_ADDR
+#define OEW_ADC_OFFSETS_FLASH_ADDR    0x0807F800u
+#endif
+#define ADC_OFFS_FLASH_MAGIC          0x4F455741u  /* "OEWA" */
+#define ADC_OFFS_FLASH_ERR_MASK       (FLASH_SR_OPERR | FLASH_SR_PROGERR | FLASH_SR_WRPERR | \
+                                       FLASH_SR_PGAERR | FLASH_SR_SIZERR | FLASH_SR_PGSERR | \
+                                       FLASH_SR_MISERR | FLASH_SR_FASTERR | FLASH_SR_RDERR | \
+                                       FLASH_SR_OPTVERR)
+
+static uint32_t adc_offs_flash_crc32(const uint32_t *w, uint32_t n)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < n; ++i) {
+        uint32_t x = w[i];
+        for (uint32_t b = 0u; b < 32u; ++b) {
+            const uint32_t mix = (crc ^ x) & 1u;
+            crc >>= 1;
+            if (mix != 0u) crc ^= 0xEDB88320u;
+            x >>= 1;
+        }
+    }
+    return ~crc;
+}
+
+static void adc_offs_flash_clear_sr(void)
+{
+    FLASH->SR = FLASH_SR_EOP | ADC_OFFS_FLASH_ERR_MASK;
+}
+
+static int adc_offs_flash_wait(void)
+{
+    uint32_t n = 20000000u;
+    while ((FLASH->SR & FLASH_SR_BSY) != 0u) {
+        if (n-- == 0u) return -1;
+    }
+    return ((FLASH->SR & ADC_OFFS_FLASH_ERR_MASK) != 0u) ? -1 : 0;
+}
+
+static int adc_offsets_flash_save(void)
+{
+    uint32_t rec[4];
+    int rc = 0;
+
+    rec[0] = ADC_OFFS_FLASH_MAGIC;
+    rec[1] = (uint32_t)offset_ia | ((uint32_t)offset_ib << 16);
+    rec[2] = (uint32_t)offset_ic | ((uint32_t)offset_ibus << 16);
+    rec[3] = adc_offs_flash_crc32(rec, 3u);
+
+    __disable_irq();
+    if ((FLASH->CR & FLASH_CR_LOCK) != 0u) {
+        FLASH->KEYR = 0x45670123u;
+        FLASH->KEYR = 0xCDEF89ABu;
+    }
+    if ((FLASH->CR & FLASH_CR_LOCK) != 0u) {
+        rc = -1;
+    }
+    if (rc == 0) {
+        adc_offs_flash_clear_sr();
+        FLASH->CR = FLASH_CR_PER | FLASH_CR_BKER | (127u << FLASH_CR_PNB_Pos);
+        FLASH->CR |= FLASH_CR_STRT;
+        if (adc_offs_flash_wait() != 0) rc = -2;
+        FLASH->CR &= ~(FLASH_CR_PER | FLASH_CR_BKER | FLASH_CR_PNB_Msk);
+    }
+    if (rc == 0) {
+        adc_offs_flash_clear_sr();
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            FLASH->CR |= FLASH_CR_PG;
+            *(volatile uint32_t *)(OEW_ADC_OFFSETS_FLASH_ADDR + i * 8u) = rec[2u * i];
+            *(volatile uint32_t *)(OEW_ADC_OFFSETS_FLASH_ADDR + i * 8u + 4u) = rec[2u * i + 1u];
+            __DSB();
+            if (adc_offs_flash_wait() != 0) rc = -3;
+            FLASH->CR &= ~FLASH_CR_PG;
+            if (rc != 0) break;
+        }
+    }
+    if (rc == 0) {
+        __DSB();
+        __ISB();
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            if (*(volatile uint32_t *)(OEW_ADC_OFFSETS_FLASH_ADDR + i * 4u) != rec[i]) rc = -4;
+        }
+    }
+    adc_offs_flash_clear_sr();
+    FLASH->CR |= FLASH_CR_LOCK;
+    __enable_irq();
+    return rc;
+}
+
+static int adc_offsets_flash_load(void)
+{
+    uint32_t rec[4];
+    for (uint32_t i = 0u; i < 4u; ++i)
+        rec[i] = *(volatile uint32_t *)(OEW_ADC_OFFSETS_FLASH_ADDR + i * 4u);
+    if (rec[0] != ADC_OFFS_FLASH_MAGIC) return -1;
+    if (adc_offs_flash_crc32(rec, 3u) != rec[3]) return -1;
+
+    const uint32_t ia = rec[1] & 0xFFFFu;
+    const uint32_t ib = rec[1] >> 16;
+    const uint32_t ic = rec[2] & 0xFFFFu;
+    const uint32_t ibus = rec[2] >> 16;
+    if (ia < ADC_BIPOLAR_ZERO_MIN_RAW || ia > ADC_BIPOLAR_ZERO_MAX_RAW) return -1;
+    if (ib < ADC_BIPOLAR_ZERO_MIN_RAW || ib > ADC_BIPOLAR_ZERO_MAX_RAW) return -1;
+    if (ic < ADC_BIPOLAR_ZERO_MIN_RAW || ic > ADC_BIPOLAR_ZERO_MAX_RAW) return -1;
+#if !OEW_ADC_SKIP_IBUS
+    if (ibus < ADC_BIPOLAR_ZERO_MIN_RAW || ibus > ADC_BIPOLAR_ZERO_MAX_RAW) return -1;
+#endif
+    offset_ia = (uint16_t)ia;
+    offset_ib = (uint16_t)ib;
+    offset_ic = (uint16_t)ic;
+#if OEW_ADC_SKIP_IBUS
+    offset_ibus = 0u;
+    (void)ibus;
+#else
+    offset_ibus = (uint16_t)ibus;
+#endif
+    offsets_valid = 1u;
+    return 0;
+}
+#else
+#define adc_offsets_flash_load() ((void)0)
+#define adc_offsets_flash_save() (0)
+#endif
 
 #ifdef ADC_HOST_TEST
 extern void ADC_HostWaitHook(volatile uint32_t *reg, uint32_t mask);
@@ -270,6 +418,17 @@ int ADC_Init(void)
     ADC1->CR = 0u;  ADC2->CR = 0u;  ADC3->CR = 0u;  ADC4->CR = 0u;
     ADC1->CFGR = 0u; ADC2->CFGR = 0u; ADC3->CFGR = 0u; ADC4->CFGR = 0u;
     ADC1->CFGR2 = 0u; ADC2->CFGR2 = 0u; ADC3->CFGR2 = 0u; ADC4->CFGR2 = 0u;
+#if OEW_ADC_REG_OVERSAMPLE == 16
+    {
+        const uint32_t ovs16 = ADC_CFGR2_ROVSE |
+                               (3u << ADC_CFGR2_OVSR_Pos) |   /* 011 = 16x */
+                               (4u << ADC_CFGR2_OVSS_Pos);    /* >>4 -> 12 бит */
+        ADC1->CFGR2 = ovs16; ADC2->CFGR2 = ovs16;
+        ADC3->CFGR2 = ovs16; ADC4->CFGR2 = ovs16;
+    }
+#elif OEW_ADC_REG_OVERSAMPLE != 0
+#error "OEW_ADC_REG_OVERSAMPLE: поддерживается только 0 или 16"
+#endif
     ADC1->SMPR1 = ADC1->SMPR2 = 0u;
     ADC2->SMPR1 = ADC2->SMPR2 = 0u;
     ADC3->SMPR1 = ADC3->SMPR2 = 0u;
@@ -303,6 +462,7 @@ int ADC_Init(void)
     adc_stats.timeout_count = 0u;
     adc_stats.calibration_fail_count = 0u;
 
+    (void)adc_offsets_flash_load();
     adc_publish_error(ADC_FRAME_NOT_ARMED);
     return 0;
 }
@@ -430,7 +590,9 @@ static AdcFrameStatus adc_frame_status(uint16_t raw_ia, uint16_t raw_ib,
     if (!adc_bipolar_sample_is_usable(raw_ia) ||
         !adc_bipolar_sample_is_usable(raw_ib) ||
         !adc_bipolar_sample_is_usable(raw_ic) ||
+#if !OEW_ADC_SKIP_IBUS
         !adc_bipolar_sample_is_usable(raw_ibus) ||
+#endif
         !adc_vbus_sample_is_usable(raw_vbus)) {
         return ADC_FRAME_ADC_SATURATED;
     }
@@ -454,7 +616,11 @@ static void adc_commit_frame_raw(uint16_t raw_ia, uint16_t raw_ib,
     frame.ia_ma = calc_phase_ma(raw_ia, offset_ia);
     frame.ib_ma = calc_phase_ma(raw_ib, offset_ib);
     frame.ic_ma = calc_phase_ma(raw_ic, offset_ic);
+#if OEW_ADC_SKIP_IBUS
+    frame.ibus_ma = 0;
+#else
     frame.ibus_ma = calc_phase_ma(raw_ibus, offset_ibus);
+#endif
     frame.vbus_mv = calc_vbus_mv(raw_vbus);
     frame.timestamp_cycles = adc_timestamp_cycles();
     frame.tim1_sector = expected_sector;
@@ -613,13 +779,14 @@ int ADC_CalibrateOffsets(void)
     uint16_t mx[4] = { 0u, 0u, 0u, 0u };
     uint16_t avg[4] = { 0u, 0u, 0u, 0u };
     int fail_rc = 0;
+    const uint32_t ncal = OEW_ADC_SKIP_IBUS ? 3u : 4u;
 
     if (PWM_IsEnabled() != 0u || adc_any_injected_active()) {
         return -1;
     }
 
     for (uint32_t i = 0u; i < ADC_OFFSET_SAMPLES; ++i) {
-        for (uint32_t k = 0u; k < 4u; ++k) {
+        for (uint32_t k = 0u; k < ncal; ++k) {
             uint16_t r;
             if (adc_regular_read(adcs[k], chs[k], &r) != 0) continue;
             if (!adc_bipolar_sample_is_usable(r)) continue;
@@ -630,7 +797,7 @@ int ADC_CalibrateOffsets(void)
         }
     }
 
-    for (uint32_t k = 0u; k < 4u; ++k) {
+    for (uint32_t k = 0u; k < ncal; ++k) {
         if (valid[k] < (ADC_OFFSET_SAMPLES / 2u)) {
             fail_rc = -1;
             break;
@@ -640,7 +807,7 @@ int ADC_CalibrateOffsets(void)
 
     /* Priority: -1 (insufficient samples) > -2 (zero window) > -3 (noise span). */
     if (fail_rc == 0) {
-        for (uint32_t k = 0u; k < 4u; ++k) {
+        for (uint32_t k = 0u; k < ncal; ++k) {
             if (avg[k] < ADC_BIPOLAR_ZERO_MIN_RAW ||
                 avg[k] > ADC_BIPOLAR_ZERO_MAX_RAW) {
                 fail_rc = -2;
@@ -649,7 +816,7 @@ int ADC_CalibrateOffsets(void)
         }
     }
     if (fail_rc == 0) {
-        for (uint32_t k = 0u; k < 4u; ++k) {
+        for (uint32_t k = 0u; k < ncal; ++k) {
             if ((uint32_t)(mx[k] - mn[k]) > ADC_BIPOLAR_SPAN_MAX_RAW) {
                 fail_rc = -3;
                 break;
@@ -667,8 +834,13 @@ int ADC_CalibrateOffsets(void)
     offset_ia = avg[0];
     offset_ib = avg[1];
     offset_ic = avg[2];
+#if OEW_ADC_SKIP_IBUS
+    offset_ibus = 0u;
+#else
     offset_ibus = avg[3];
+#endif
     offsets_valid = 1u;
+    (void)adc_offsets_flash_save();
     return 0;
 }
 
@@ -783,7 +955,11 @@ int ADC_StartConversion(void)
     frame.ia_ma = calc_phase_ma(ra, offset_ia);
     frame.ib_ma = calc_phase_ma(rb, offset_ib);
     frame.ic_ma = calc_phase_ma(rc, offset_ic);
+#if OEW_ADC_SKIP_IBUS
+    frame.ibus_ma = 0;
+#else
     frame.ibus_ma = calc_phase_ma(ribus, offset_ibus);
+#endif
     frame.vbus_mv = calc_vbus_mv(rvbus);
     frame.timestamp_cycles = adc_timestamp_cycles();
     frame.tim1_sector = expected_sector;

@@ -5,7 +5,9 @@
 
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
+    /* 510K: последняя страница 2 КБ (0x0807F800, банк 2, стр. 127) зарезервирована
+     * под запись калибровочных смещений АЦП (OEW_ADC_OFFSETS_FLASH). */
+    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 510K
     RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
 }
 
